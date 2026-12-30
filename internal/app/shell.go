@@ -1,156 +1,433 @@
 package app
 
-// Native window controls retain portions adapted from Kivrix/kero (MIT).
 import (
-	"github.com/egoist/mygo/ui"
 	"runtime"
+	"strconv"
+	"time"
+
+	s "github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
 )
 
-const topBarH = 48
-const cardRadius = 10
-
-func (a *app) shell(c *ui.Context, pal *palette, content func()) {
-	c.Root().Background(pal.canvas)
-	ui.Column(c).Fill().Children(func() {
-		bar := c.TitleBar()
-		width, _ := c.Size()
-		compact := width < 1100
-		height := max(float32(topBarH), bar.Height)
-		ui.Row(c.Key("window-header")).FillWidth().Height(height).Shrink(0).
-			Gradient(pal.card, pal.canvas, 180).
-			Padding(0, max(bar.Right+12, 16), 0, max(bar.Left+12, 18)).Gap(10).AlignItems(ui.Center).DragWindow().Children(func() {
-			ui.Row(c).Gap(7).AlignItems(ui.Center).Shrink(0).Tooltip("PanReel").Children(func() {
-				brandMark(c, 24)
-				if !compact {
-					ui.Text(c, "PanReel").FontSize(14).FontWeight(700).TextColor(pal.text).SingleLine()
-				}
-			})
-			ui.Box(c).Width(1).Height(18).Margin(0, 4).Background(pal.divider)
-			a.navigationTabs(c, pal, height)
-			ui.Spacer(c)
-			a.engineStateView(c, pal, compact)
-			a.updateNoticeView(c, pal)
-			a.engineUpdateNoticeView(c, pal)
-			iconButton(c, "prefs", settingsIcon, a.tr("Preferences"), pal, a.openPreferences)
-			a.windowControls(c, pal)
-		})
-		ui.Box(c).FillWidth().Height(1).Background(pal.divider)
-		ui.Column(c).Fill().MinHeight(0).Children(content)
-	})
+type navItem struct {
+	id, title string
+	icon      *ui.SVG
 }
 
-func (a *app) navigationTabs(c *ui.Context, pal *palette, height float32) {
-	selected := 0
-	for i, page := range pages {
-		if page.id == a.page {
-			selected = i
-			break
-		}
-	}
-	tabs := ui.TabsBase(c.Key("main-navigation"), &selected, len(pages))
-	tabs.List.Gap(5).Height(height).AlignItems(ui.Center).Shrink(0).Children(func() {
-		for i, page := range pages {
-			on := i == selected
-			tab := enamelTab(c, tabs.Tab(i).Label(a.tr(page.title)).Height(34).Padding(0, 10).Radius(8).Center(), on, pal.accentInk)
-			weight := 500
-			if on {
-				weight = 650
-			}
-			tab.Children(func() {
-				ui.Row(c).Gap(7).AlignItems(ui.Center).Children(func() {
-					glyph := ui.Icon(c, page.icon).Size(15, 15)
-					if on {
-						glyph.TextColor(pal.accentInk)
-					}
-					ui.Text(c, a.tr(page.title)).FontSize(13).FontWeight(weight).SingleLine()
-					if page.id == "saved" && len(a.saved) > 0 {
-						ui.Textf(c, "%d", len(a.saved)).FontSize(11).TextColor(pal.muted).SingleLine()
-					}
+var primaryNav = []navItem{
+	{pageSearch, "探索", searchIcon},
+	{pageSaved, "收藏夹", bookmarkIcon},
+	{pageHistory, "搜索历史", historyIcon},
+}
 
+var configNav = []navItem{
+	{pageSources, "搜索来源", sourcesIcon},
+	{pageSettings, "Preferences", settingsIcon},
+}
+
+func (a *app) view() {
+	c := ui.Current()
+	a.bindThemeAndToasts(c)
+	a.registerShortcuts()
+
+	c.Root().Style(s.Background(sidebarBg))
+
+	ui.Row().Style(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Stretch)).Children(func() {
+		a.sidebarView(c)
+
+		// Main elevated workspace surface
+		ui.Column().Style(
+			s.Grow(1),
+			s.MinWidth(0),
+			s.Height(s.Fill),
+			s.MinHeight(0),
+			s.Background(workspaceBg),
+			s.BorderWidth(0, 0, 0, 1),
+			s.BorderColor(subtleBorder),
+		).Children(func() {
+			a.workspaceHeader(c)
+
+			ui.Show(func() bool { return a.errText.Get() != "" }, func() {
+				ui.Row().Style(
+					s.Width(s.Fill),
+					s.Padding(10, 20),
+					s.Gap(10),
+					s.Background(dangerBg),
+					s.BorderWidth(0, 0, 1, 0),
+					s.BorderColor(s.Palette.Danger.Alpha(0.2)),
+					s.Align(s.Center),
+					s.NoShrink(true),
+				).Children(func() {
+					ui.Icon(alertIcon).Style(s.Width(16), s.Height(16), s.TextColor(s.Palette.Danger), s.NoShrink(true))
+					ui.Text(func() string { return a.translateFor(a.lang.Get(), a.errText.Get()) }).
+						Style(s.FontSize(13), s.TextColor(s.Palette.Danger), s.Grow(1), s.MinWidth(0))
+					actionBtn(a.t("关闭提示"), false).Style(s.Height(28)).OnClick(func() { a.errText.Set("") })
 				})
 			})
-		}
-	}).OnChange(func() { a.navigate(pages[selected].id) })
-}
 
-func (a *app) engineStateView(c *ui.Context, pal *palette, compact bool) {
-	state, color := "Engine offline", pal.faint
-	if a.starting || a.engineRestartPending {
-		state = "Starting engine…"
-	} else if a.online {
-		state, color = "Engine ready", pal.success
-		if len(a.settings.Channels) == 0 {
-			state, color = "Waiting for TG channels", pal.warning
-		} else if len(a.settings.EnabledDrives()) == 0 {
-			state, color = "Waiting for drive types", pal.warning
-		}
-	}
-	ui.Row(c).Height(26).Padding(0, 6).Gap(7).AlignItems(ui.Center).Shrink(0).Role(ui.RoleStatus).Label(a.tr(state)).Tooltip(a.tr(state)).Children(func() {
-		ui.Box(c).Size(6, 6).Radius(3).Background(color)
-		if !compact {
-			ui.Text(c, a.tr(state)).FontSize(11).TextColor(pal.muted).SingleLine()
-		}
+			ui.Column().Style(s.Grow(1), s.Width(s.Fill), s.MinWidth(0), s.MinHeight(0)).Children(func() {
+				ui.DynamicOn(a.page.Get, func(p string) {
+					switch p {
+					case pageSources:
+						a.sourcesView()
+					case pageHistory:
+						a.historyView()
+					case pageSettings:
+						a.settingsView()
+					case pageSaved:
+						a.resultsWorkspace(pageSaved)
+					default:
+						a.exploreView()
+					}
+				})
+			})
+		})
+	})
+
+	// Reactive AlertDialog localized whenever language switches.
+	ui.DynamicOn(a.lang.Get, func(loc string) {
+		ui.AlertDialog(
+			a.clearHistoryOpen,
+			a.translateFor(loc, "清空搜索历史？"),
+			a.translateFor(loc, "收藏夹不会受到影响。"),
+			ui.AlertButton{Label: a.translateFor(loc, "取消")},
+			ui.AlertButton{
+				Label:       a.translateFor(loc, "清空历史"),
+				Destructive: true,
+				OnClick: func() {
+					if a.store == nil {
+						return
+					}
+					if err := a.store.ClearHistory(); err != nil {
+						a.notice(err.Error())
+					} else {
+						a.history.Set(nil)
+						a.notice("搜索历史已清空")
+					}
+				},
+			},
+		)
 	})
 }
 
-func (a *app) windowControls(c *ui.Context, pal *palette) {
-	if runtime.GOOS == "darwin" || a.window == nil {
+func (a *app) bindThemeAndToasts(c *ui.Context) {
+	ui.Effect(func() {
+		mode := a.themeMode.Get()
+		accent := a.accent.Get()
+		light, dark := buildThemes(accent)
+		switch mode {
+		case "light":
+			c.SetTheme(light)
+		case "dark":
+			c.SetTheme(dark)
+		default:
+			c.SetThemes(light, dark)
+		}
+	})
+
+	ui.WatchFunc(a.toast.Get, func(ev, prev toastEvent) {
+		if ev.seq == 0 || ev.seq == prev.seq || ev.msg.key == "" {
+			return
+		}
+		c.AddToast(ui.Toast{
+			ID:      "panreel-notice",
+			Title:   ev.msg.text(a),
+			Type:    ev.kind,
+			Timeout: 4 * time.Second,
+		})
+	}, func(x, y toastEvent) bool { return x.seq == y.seq })
+}
+
+func (a *app) registerShortcuts() {
+	ui.Shortcut(ui.Cmd, ui.KeyK, a.focusSearchPage)
+	ui.Shortcut(ui.Cmd, ui.KeyComma, a.openPreferences)
+	ui.Shortcut(ui.Cmd, ui.Key1, func() { a.navigate(pageSearch) })
+	ui.Shortcut(ui.Cmd, ui.Key2, func() { a.navigate(pageSaved) })
+	ui.Shortcut(ui.Cmd, ui.Key3, func() { a.navigate(pageHistory) })
+	ui.Shortcut(ui.Cmd, ui.Key4, func() { a.navigate(pageSources) })
+}
+
+func (a *app) sidebarView(c *ui.Context) {
+	bar := c.TitleBar()
+	pageSel := ui.NewSelector(a.page)
+
+	ui.Column().Style(
+		s.Width(sidebarW),
+		s.Height(s.Fill),
+		s.NoShrink(true),
+		s.Background(sidebarBg),
+		s.Overflow(s.Clip),
+		s.Dynamic(func() s.Attr {
+			topPad := max(float32(14), bar.Get().Bottom+12)
+			if runtime.GOOS != "darwin" {
+				topPad = 14
+			}
+			return s.Padding(topPad, 10, 12, 10)
+		}),
+		s.Gap(12),
+	).Children(func() {
+		// Brand header
+		ui.Row().DragWindow().Style(
+			s.Width(s.Fill),
+			s.Height(34),
+			s.Align(s.Center),
+			s.Padding(0, 8),
+			s.Gap(9),
+			s.NoShrink(true),
+		).Children(func() {
+			brandMark(24)
+			ui.Text("PanReel").Style(s.FontSize(15), s.FontWeight(s.Bold), s.SingleLine(true))
+		})
+
+		// Primary Navigation Group
+		ui.Column().Role(ui.RoleTabList).Label(a.t("Navigation")).Style(s.Width(s.Fill), s.Gap(3)).Children(func() {
+			ui.Text(a.t("Discover")).Style(
+				s.FontSize(11), s.FontWeight(s.Semibold), s.TextColor(faintInk),
+				s.Padding(2, 10, 4, 10), s.SingleLine(true),
+			)
+			for _, item := range primaryNav {
+				a.sidebarNavButton(item, pageSel)
+			}
+
+			ui.Box().Style(s.Height(10))
+
+			ui.Text(a.t("Workspace")).Style(
+				s.FontSize(11), s.FontWeight(s.Semibold), s.TextColor(faintInk),
+				s.Padding(2, 10, 4, 10), s.SingleLine(true),
+			)
+			for _, item := range configNav {
+				a.sidebarNavButton(item, pageSel)
+			}
+		})
+
+		ui.Spacer()
+
+		// Update notification pill when app or PanSou update is available
+		ui.Show(func() bool {
+			return a.availableUpdate.Get() != nil || a.updateReady.Get() || a.engineAvailable.Get() != nil || a.engineUpdating.Get()
+		}, func() {
+			ui.ButtonBase().
+				Label(a.t("Updates available")).
+				Tooltip(a.t("Updates available")).
+				Style(
+					s.Width(s.Fill), s.Padding(8, 10), s.Radius(10),
+					s.Background(s.Palette.Selection),
+					s.BorderWidth(1), s.BorderColor(s.Palette.Accent.Alpha(0.25)),
+					s.Hover(s.Background(s.Palette.Accent.Alpha(0.2))),
+					s.Cursor(s.CursorPointer),
+					ui.Animate(quickColorTr),
+				).
+				OnClick(func() { a.openPreferencesTab(preferencesUpdates) }).
+				Children(func() {
+					ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
+						ui.Icon(updateIcon).Style(s.Width(15), s.Height(15), s.TextColor(s.Palette.Accent), s.NoShrink(true))
+						ui.Text(func() string {
+							loc := a.lang.Get()
+							if a.updateReady.Get() {
+								return a.translateFor(loc, "Install and restart")
+							}
+							if a.engineUpdating.Get() {
+								return a.translateFor(loc, "Updating PanSou…")
+							}
+							if a.availableUpdate.Get() != nil {
+								return a.translateFor(loc, "Download update")
+							}
+							return a.translateFor(loc, "PanSou update available")
+						}).Style(s.FontSize(12), s.FontWeight(s.Semibold), s.TextColor(s.Palette.Accent), s.SingleLine(true), s.Grow(1), s.MinWidth(0))
+					})
+				})
+		})
+
+		// Live engine status card at bottom of sidebar
+		a.engineStatusPill()
+	})
+}
+
+func (a *app) sidebarNavButton(item navItem, pageSel *ui.Selector[string]) {
+	id := item.id
+	isActive := func() bool { return pageSel.Is(id) }
+
+	navBtn := ui.ButtonBase().
+		Role(ui.RoleTab).
+		Label(a.t(item.title)).
+		Tooltip(a.t(item.title)).
+		Checked(isActive).
+		Style(
+			s.Width(s.Fill),
+			s.Height(36),
+			s.Padding(0, 10),
+			s.Radius(9),
+			s.Align(s.Center),
+			s.Cursor(s.CursorPointer),
+			s.Background(s.Transparent),
+			s.TextColor(s.Palette.TextMuted),
+			s.Hover(s.Background(elevatedHover), s.TextColor(s.Palette.Text)),
+			s.Pressed(s.Background(s.Palette.SurfacePressed)),
+			s.When(isActive,
+				s.Background(s.Palette.Selection),
+				s.TextColor(s.Palette.Accent),
+				s.Hover(s.Background(s.Palette.Selection), s.TextColor(s.Palette.Accent)),
+			),
+			ui.Animate(quickColorTr),
+		).
+		OnClick(func() { a.navigate(id) })
+
+	navBtn.Children(func() {
+		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(10)).Children(func() {
+			ui.Icon(item.icon).Style(s.Width(16), s.Height(16), s.NoShrink(true))
+			ui.Text(a.t(item.title)).Style(
+				s.FontSize(13),
+				s.SingleLine(true),
+				s.Grow(1),
+				s.MinWidth(0),
+				s.Dynamic(func() s.Attr {
+					if isActive() {
+						return s.FontWeight(s.Semibold)
+					}
+					return s.FontWeight(s.Medium)
+				}),
+			)
+
+			// Count / notification indicators
+			if id == pageSaved {
+				ui.Show(func() bool { return a.unreadWatchCount() > 0 }, func() {
+					ui.Box().Style(s.Width(7), s.Height(7), s.Radius(4), s.Background(s.Palette.Success), s.NoShrink(true))
+				})
+				ui.Show(func() bool { return len(a.saved.Get()) > 0 }, func() {
+					ui.Text(func() string { return strconv.Itoa(len(a.saved.Get())) }).
+						Style(s.FontSize(11.5), s.FontWeight(s.Medium), s.TextColor(faintInk), s.SingleLine(true), s.NoShrink(true))
+				})
+			} else if id == pageSources {
+				ui.Show(func() bool {
+					st := a.settingsSig.Get()
+					return len(st.Channels) == 0 || len(st.EnabledDrives()) == 0
+				}, func() {
+					ui.Box().Style(s.Width(7), s.Height(7), s.Radius(4), s.Background(s.Palette.Warning), s.NoShrink(true))
+				})
+			}
+		})
+	})
+}
+
+func (a *app) engineStatusPill() {
+	stateInfo := ui.NewMemo(func() string {
+		if a.starting.Get() || a.engineRestartPending.Get() {
+			return "Starting engine…"
+		}
+		if a.online.Get() {
+			st := a.settingsSig.Get()
+			if len(st.Channels) == 0 {
+				return "Waiting for TG channels"
+			}
+			if len(st.EnabledDrives()) == 0 {
+				return "Waiting for drive types"
+			}
+			return "Engine ready"
+		}
+		return "Engine offline"
+	})
+
+	ui.ButtonBase().
+		Role(ui.RoleStatus).
+		Label(func() string { return a.translateFor(a.lang.Get(), stateInfo.Get()) }).
+		Tooltip(func() string { return a.translateFor(a.lang.Get(), stateInfo.Get()) }).
+		Style(
+			s.Width(s.Fill),
+			s.Padding(8, 10),
+			s.Radius(10),
+			s.Background(s.Palette.Background),
+			s.BorderWidth(1),
+			s.BorderColor(subtleBorder),
+			s.Hover(s.BorderColor(strongBorder)),
+			s.Cursor(s.CursorPointer),
+			ui.Animate(quickColorTr),
+		).
+		OnClick(func() {
+			st := a.settingsSig.Peek()
+			if len(st.Channels) == 0 {
+				a.configureChannels()
+			} else if len(st.EnabledDrives()) == 0 {
+				a.configureDrives()
+			} else {
+				a.openPreferencesTab(preferencesEngine)
+			}
+		}).
+		Children(func() {
+			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
+				ui.Show(func() bool { return a.starting.Get() || a.engineRestartPending.Get() }, func() {
+					ui.Spinner().Style(s.Width(12), s.Height(12), s.NoShrink(true))
+				}, func() {
+					ui.Box().Style(
+						s.Width(8), s.Height(8), s.Radius(4), s.NoShrink(true),
+						s.Dynamic(func() s.Attr {
+							switch stateInfo.Get() {
+							case "Engine ready":
+								return s.Background(s.Palette.Success)
+							case "Waiting for TG channels", "Waiting for drive types":
+								return s.Background(s.Palette.Warning)
+							default:
+								return s.Background(faintInk)
+							}
+						}),
+					)
+				})
+				ui.Text(func() string {
+					return a.translateFor(a.lang.Get(), stateInfo.Get())
+				}).Style(s.FontSize(11.5), s.FontWeight(s.Medium), s.TextColor(mutedInk), s.SingleLine(true), s.Grow(1), s.MinWidth(0))
+			})
+		})
+}
+
+func (a *app) workspaceHeader(c *ui.Context) {
+	if runtime.GOOS == "darwin" {
+		// Subtle top drag strip on macOS so empty titlebar area remains draggable.
+		ui.Box().DragWindow().Style(s.Width(s.Fill), s.Height(12), s.NoShrink(true))
 		return
 	}
-	ui.Row(c).Gap(2).AlignItems(ui.Center).Shrink(0).Margin(0, 0, 0, 2).Children(func() {
-		iconButton(c, "win-min", minimizeIcon, a.tr("Minimize"), pal, a.window.Minimize)
-		maximized := a.window.IsMaximized()
-		glyph, label := maximizeIcon, "Maximize"
-		if maximized {
-			glyph, label = restoreIcon, "Restore"
-		}
-		label = a.tr(label)
-		b := ui.ButtonBase(c.Key("win-max")).Size(28, 26).Radius(6).Center().Label(label).Tooltip(label)
-		if b.Hovered() {
-			b.Background(pal.rowHover)
-		}
-		b.TextColor(pal.muted).Children(func() {
-			ui.Icon(c, glyph).Size(14, 14)
-		})
-		if b.Clicked() {
-			if maximized {
-				a.window.Unmaximize()
-			} else {
-				a.window.Maximize()
-			}
-		}
-		b = ui.ButtonBase(c.Key("win-close")).Size(28, 26).Radius(6).Center().Label(a.tr("Close")).Tooltip(a.tr("Close"))
-		if b.Hovered() || b.Pressed() {
-			b.Background(pal.danger).TextColor(ui.Hex("#ffffff"))
-		} else {
-			b.TextColor(pal.muted)
-		}
-		b.Children(func() {
-			ui.Icon(c, closeIcon).Size(14, 14)
-		})
-		if b.Clicked() {
-			a.window.Close()
-		}
-	})
-}
+	// Windows / Linux frameless title bar with native snap-layout window buttons.
+	ui.Row().DragWindow().Style(
+		s.Width(s.Fill),
+		s.Height(36),
+		s.Padding(0, 10, 0, 16),
+		s.Align(s.Center),
+		s.BorderWidth(0, 0, 1, 0),
+		s.BorderColor(subtleBorder),
+		s.NoShrink(true),
+	).Children(func() {
+		ui.Spacer()
+		if a.window != nil {
+			ui.Row().Style(s.Gap(2), s.Align(s.Center), s.NoShrink(true)).Children(func() {
+				ui.ButtonBase().Label(a.t("Minimize")).Tooltip(a.t("Minimize")).
+					Style(iconBtnStyle, s.Width(32), s.Height(26)).
+					OnClick(a.window.Minimize).
+					Children(func() { ui.Icon(minimizeIcon).Style(s.Width(13), s.Height(13)) })
 
-// iconButton is a quiet square button for a toolbar.
-func iconButton(c *ui.Context, key string, svg *ui.SVG, label string, pal *palette, fn func()) ui.Element {
-	b := ui.ButtonBase(c.Key(key)).Size(28, 26).Radius(6).Center().
-		Label(label).Tooltip(label).Border(1, ui.Transparent)
-	switch {
-	case b.Pressed():
-		b.Background(c.Theme().SurfacePressed).TextColor(pal.text)
-	case b.Hovered():
-		b.Background(c.Theme().SurfaceHover).TextColor(pal.text)
-	default:
-		b.TextColor(pal.muted)
-	}
-	b.Children(func() {
-		ui.Icon(c, svg).Size(15, 15)
+				maxBtn := ui.ButtonBase().Label(a.t("Maximize")).Tooltip(a.t("Maximize")).
+					MaximizeButton().
+					Style(iconBtnStyle, s.Width(32), s.Height(26)).
+					OnClick(func() {
+						if a.window.IsMaximized() {
+							a.window.Unmaximize()
+						} else {
+							a.window.Maximize()
+						}
+					})
+				maxBtn.Children(func() {
+					ui.Icon(maximizeIcon).Style(s.Width(13), s.Height(13))
+				})
+
+				ui.ButtonBase().Label(a.t("Close")).Tooltip(a.t("Close")).
+					Style(
+						s.Width(32), s.Height(26), s.Radius(6),
+						s.Align(s.Center), s.Justify(s.Center),
+						s.TextColor(mutedInk),
+						s.Hover(s.Background(s.Palette.Danger), s.TextColor(s.Hex("#ffffff"))),
+						s.Pressed(s.Background(s.Palette.Danger), s.TextColor(s.Hex("#ffffff"))),
+						ui.Animate(quickColorTr),
+					).
+					OnClick(a.window.Close).
+					Children(func() { ui.Icon(closeIcon).Style(s.Width(13), s.Height(13)) })
+			})
+		}
 	})
-	if b.Clicked() {
-		fn()
-	}
-	return b
 }

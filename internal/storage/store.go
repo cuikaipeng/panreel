@@ -196,4 +196,8 @@ func (s *Store) History() ([]model.History, error) {
 	}
 	return out, rows.Err()
 }
+func (s *Store) DeleteHistory(query string) error {
+	_, err := s.db.Exec("DELETE FROM history WHERE query=?", query)
+	return err
+}
 func (s *Store) ClearHistory() error { _, err := s.db.Exec("DELETE FROM history"); return err }

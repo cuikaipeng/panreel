@@ -1,6 +1,7 @@
 package search
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -13,7 +14,18 @@ import (
 // SearchUpdates emits the first response and then cache snapshots until the
 // engine finishes. One deadline covers the entire search, including updates.
 func (c *Client) SearchUpdates(ctx context.Context, query string, s model.Settings, refresh bool, emit func([]model.Item)) error {
-	return c.searchUpdates(ctx, query, s, refresh, time.Second, emit)
+	return c.searchUpdates(ctx, query, s, refresh, 0, emit)
+}
+
+func adaptivePollDelay(elapsed time.Duration) time.Duration {
+	switch {
+	case elapsed < 2*time.Second:
+		return 150 * time.Millisecond
+	case elapsed < 6*time.Second:
+		return 300 * time.Millisecond
+	default:
+		return 600 * time.Millisecond
+	}
 }
 
 func (c *Client) searchUpdates(ctx context.Context, query string, s model.Settings, refresh bool, interval time.Duration, emit func([]model.Item)) error {
@@ -21,6 +33,7 @@ func (c *Client) searchUpdates(ctx context.Context, query string, s model.Settin
 	if err != nil {
 		return err
 	}
+	started := time.Now()
 	ctx, cancel := context.WithTimeout(ctx, time.Duration(s.Timeout)*time.Second)
 	defer cancel()
 	data, err := c.call(ctx, "/api/search", request)
@@ -36,6 +49,8 @@ func (c *Client) searchUpdates(ctx context.Context, query string, s model.Settin
 	}
 	emit(FilterDrives(items, s))
 	request["refresh"] = false
+	var lastRaw []byte
+	var lastFiltered []model.Item
 	for {
 		data, err = c.call(ctx, "/api/panreel/search/snapshot", request)
 		if err != nil {
@@ -49,18 +64,30 @@ func (c *Client) searchUpdates(ctx context.Context, query string, s model.Settin
 		if json.Unmarshal(data, &snapshot) != nil || snapshot.Data.Pending == nil {
 			return fmt.Errorf("搜索引擎返回了不完整的进度信息")
 		}
-		items, err = Normalize(data)
-		if err != nil {
-			return err
+		var filtered []model.Item
+		if lastRaw != nil && bytes.Equal(data, lastRaw) {
+			filtered = lastFiltered
+		} else {
+			items, err = Normalize(data)
+			if err != nil {
+				return err
+			}
+			filtered = FilterDrives(items, s)
+			lastRaw = data
+			lastFiltered = filtered
 		}
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		emit(FilterDrives(items, s))
+		emit(filtered)
 		if !*snapshot.Data.Pending {
 			return nil
 		}
-		timer := time.NewTimer(interval)
+		wait := interval
+		if wait <= 0 {
+			wait = adaptivePollDelay(time.Since(started))
+		}
+		timer := time.NewTimer(wait)
 		select {
 		case <-ctx.Done():
 			timer.Stop()

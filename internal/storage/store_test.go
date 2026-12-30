@@ -129,6 +129,13 @@ func TestPersistenceAndHistoryBound(t *testing.T) {
 	if loaded.Timeout == 0 {
 		t.Fatal("previous valid preferences overwritten")
 	}
+	if err = s.DeleteHistory(history[0].Query); err != nil {
+		t.Fatal(err)
+	}
+	history, err = s.History()
+	if err != nil || len(history) != 99 {
+		t.Fatal(len(history), err)
+	}
 	if err = s.ClearHistory(); err != nil {
 		t.Fatal(err)
 	}

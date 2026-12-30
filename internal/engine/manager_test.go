@@ -31,7 +31,7 @@ func TestBundledEngineProgress(t *testing.T) {
 	}
 	cmd := exec.Command("go", "test", "-modfile="+manifest, "-mod=readonly", "-count=1", "-timeout=30s", "./service", "-run", "^TestPanReelProgress")
 	cmd.Dir = filepath.Join(cache, "source")
-	cmd.Env = append(os.Environ(), "GOTOOLCHAIN=go1.27.4", "GOCACHE="+filepath.Join(cache, "go-build"), "GOMODCACHE="+filepath.Join(cache, "go-mod"))
+	cmd.Env = append(os.Environ(), "GOTOOLCHAIN=go1.27.5", "GOCACHE="+filepath.Join(cache, "go-build"), "GOMODCACHE="+filepath.Join(cache, "go-mod"))
 	if output, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("engine progress integration failed: %v\n%s", err, output)
 	}

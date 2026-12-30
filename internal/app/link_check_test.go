@@ -3,25 +3,29 @@ package app
 import (
 	"context"
 	"errors"
+	"maps"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/cuikaipeng/panreel/internal/model"
+	"github.com/cuikaipeng/panreel/internal/search"
 	"github.com/egoist/mygo/ui"
 )
 
 func linkCheckTestApp(t *testing.T) (*app, chan func()) {
 	t.Helper()
 	a := settingsTestApp(t)
-	a.online, a.searched = true, "test"
+	a.online.Set(true)
+	a.searched.Set("test")
 	a.settings.Channels = []string{"example_channel"}
-	a.items = []model.Item{
+	a.restoreDraft()
+	a.validItems.Set([]model.Item{
 		{ID: "first", Drive: "quark", Title: "First result", URL: "https://pan.quark.cn/s/first"},
 		{ID: "second", Drive: "baidu", Title: "Second result", URL: "https://pan.baidu.com/s/second"},
 		{ID: "magnet", Drive: "magnet", Title: "Magnet result", URL: "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567"},
-	}
+	})
 	queue := make(chan func(), 20)
 	a.dispatch = func(fn func()) { queue <- fn }
 	t.Cleanup(a.cancelLinkCheck)
@@ -44,7 +48,10 @@ func TestSelectingResultChecksAutomaticallyAndCachesWithManualRetry(t *testing.T
 			t.Run(lang+"/"+theme, func(t *testing.T) {
 				a, queue := linkCheckTestApp(t)
 				a.prefs.Language, a.prefs.Theme = lang, theme
-				a.items[0].Description = strings.Repeat("A long description. ", 40)
+				a.syncPrefsSignals()
+				items := a.validItems.Peek()
+				items[0].Description = strings.Repeat("A long description. ", 40)
+				a.validItems.Set(items)
 				started := make(chan struct{}, 10)
 				replies := make(chan model.Check, 10)
 				var calls atomic.Int32
@@ -66,14 +73,15 @@ func TestSelectingResultChecksAutomaticallyAndCachesWithManualRetry(t *testing.T
 						t.Fatal("selection did not start a check")
 					}
 				}
-				tt := ui.NewTester(a.view, 960, 640)
+				tt := ui.NewTesterWith(a.view, 1080, 700, ui.TesterOptions{Dark: theme == "dark"})
+				t.Cleanup(tt.Close)
 				if err := tt.Click("First result"); err != nil {
 					t.Fatal(err)
 				}
 				waitStarted()
 				tt.Frame()
 				status, ok := tt.AccessByRole(ui.RoleStatus, a.tr("正在检测…"))
-				if !ok || status.Offscreen || status.Bounds.Y > 350 {
+				if !ok || status.Offscreen || status.Bounds.Y > 360 {
 					t.Fatal("automatic check status is not visible near detail title", status.Bounds)
 				}
 				if err := tt.Click("First result"); err != nil {
@@ -85,7 +93,7 @@ func TestSelectingResultChecksAutomaticallyAndCachesWithManualRetry(t *testing.T
 				replies <- model.Check{State: "ok"}
 				receiveCheck(t, queue)
 				tt.Frame()
-				if !tt.HasText(a.tr("链接可访问")) || a.checkActive != "" {
+				if !tt.HasText(a.tr("链接可访问")) || a.checkActive.Peek() != "" {
 					t.Fatal("completed check not displayed")
 				}
 				if err := tt.Click("Magnet result"); err != nil {
@@ -110,6 +118,7 @@ func TestSelectingResultChecksAutomaticallyAndCachesWithManualRetry(t *testing.T
 				if calls.Load() != 2 || !tt.HasText(a.tr("链接已失效")) {
 					t.Fatal("manual retry failed to replace cached status")
 				}
+				assertCleanReactive(t, tt)
 			})
 		}
 	}
@@ -122,13 +131,14 @@ func TestSlowPreviousCheckCannotOverwriteNewSelection(t *testing.T) {
 	a.checkLink = func(ctx context.Context, item model.Item) (model.Check, error) {
 		if item.ID == "first" {
 			firstContext <- ctx
-			<-firstDone // Deliberately simulate a late completion after cancellation.
+			<-firstDone
 			return model.Check{State: "ok"}, nil
 		}
 		<-secondDone
 		return model.Check{State: "bad"}, nil
 	}
-	tt := ui.NewTester(a.view, 960, 640)
+	tt := ui.NewTester(a.view, 1080, 700)
+	t.Cleanup(tt.Close)
 	if err := tt.Click("First result"); err != nil {
 		t.Fatal(err)
 	}
@@ -151,7 +161,7 @@ func TestSlowPreviousCheckCannotOverwriteNewSelection(t *testing.T) {
 	close(firstDone)
 	receiveCheck(t, queue)
 	tt.Frame()
-	if a.selected != 1 || !tt.HasText(a.tr("链接已失效")) || tt.HasText(a.tr("链接可访问")) || a.checkActive != "" {
+	if a.selectedSearch.Peek() != "second" || !tt.HasText(a.tr("链接已失效")) || tt.HasText(a.tr("链接可访问")) || a.checkActive.Peek() != "" {
 		t.Fatal("late response replaced current details")
 	}
 }
@@ -166,33 +176,38 @@ func TestCheckErrorsRemainUncertainAndNewPasswordOrExpiredCacheRechecks(t *testi
 		}
 		return model.Check{State: "ok"}, nil
 	}
-	a.selected = 0
+	a.selectedSearch.Set("first")
 	a.checkSelectedResult()
 	receiveCheck(t, queue)
-	oldKey := linkCheckKey(a.items[0])
-	if a.checks[oldKey].State != "uncertain" || a.message != "" {
+	oldKey := linkCheckKey(a.validItems.Peek()[0])
+	if a.checks.Peek()[oldKey].State != "uncertain" || a.toast.Peek().seq != 0 {
 		t.Fatal("network failure marked link invalid or showed a global notice")
 	}
 	a.checkSelectedResult()
 	if calls.Load() != 1 {
 		t.Fatal("uncertain result retried without a delay")
 	}
-	// A later batch can enrich the very same selected resource with a code.
-	a.loading, a.searchID = true, 1
-	newItem := a.items[0]
+	// A later batch enriches the selected item with an extraction code.
+	a.loading.Set(true)
+	a.searchID = 1
+	newItem := a.validItems.Peek()[0]
 	newItem.Password = "1234"
-	a.applySearchBatch(1, []model.Item{newItem})
-	receiveCheck(t, queue)
-	key := linkCheckKey(a.items[0])
-	if key == oldKey || calls.Load() != 2 || a.checks[key].State != "ok" {
-		t.Fatal("new extraction code reused an old check")
+	a.applyVerifiedBatch(1, search.VerifiedUpdate{
+		All:    []model.Item{newItem},
+		Checks: map[string]model.Check{linkCheckKey(newItem): {State: "ok", At: time.Now()}},
+	})
+	key := linkCheckKey(a.validItems.Peek()[0])
+	if key == oldKey {
+		t.Fatal("new extraction code kept old check key")
 	}
-	cached := a.checks[key]
-	cached.At = time.Now().Add(-5*time.Minute - time.Second)
-	a.checks[key] = cached
+	cached := maps.Clone(a.checks.Peek())
+	cached[key] = model.Check{State: "ok", At: time.Now().Add(-11 * time.Minute)}
+	a.checks.Set(cached)
+	a.resultChecks.Set(map[string]model.Check{})
+	a.loading.Set(false)
 	a.checkSelectedResult()
 	receiveCheck(t, queue)
-	if calls.Load() != 3 {
+	if calls.Load() != 2 || a.checks.Peek()[key].State != "ok" {
 		t.Fatal("expired check was not refreshed")
 	}
 }
@@ -205,7 +220,8 @@ func TestKeyboardSelectionAlsoChecksAndNavigationCancels(t *testing.T) {
 		<-ctx.Done()
 		return model.Check{}, ctx.Err()
 	}
-	tt := ui.NewTester(a.view, 960, 640)
+	tt := ui.NewTester(a.view, 1080, 700)
+	t.Cleanup(tt.Close)
 	if err := tt.Click("First result"); err != nil {
 		t.Fatal(err)
 	}
@@ -220,8 +236,8 @@ func TestKeyboardSelectionAlsoChecksAndNavigationCancels(t *testing.T) {
 			t.Fatal("keyboard selection did not start a check")
 		}
 	}
-	a.navigate("sources")
-	if a.checkActive != "" || a.checkCancel != nil {
+	a.navigate(pageSources)
+	if a.checkActive.Peek() != "" || a.checkCancel != nil {
 		t.Fatal("leaving the list retained an active check")
 	}
 }

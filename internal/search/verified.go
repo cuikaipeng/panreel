@@ -12,6 +12,14 @@ import (
 	"github.com/cuikaipeng/panreel/internal/model"
 )
 
+const (
+	verifyMaxActive        = 16
+	verifyMaxPerDrive      = 4
+	verifyDrivePace        = 35 * time.Millisecond
+	verifyImmediateFlushes = 12
+	verifyFlushInterval    = 60 * time.Millisecond
+)
+
 type VerificationProgress struct {
 	Found, Checked, Valid, Invalid, Unconfirmed int
 	Searching                                   bool
@@ -31,7 +39,10 @@ func CheckKey(item model.Item) string {
 
 func FreshCheck(check model.Check) bool {
 	ttl := 5 * time.Minute
-	if check.State == "uncertain" {
+	switch check.State {
+	case "ok":
+		ttl = 10 * time.Minute
+	case "uncertain":
 		ttl = 30 * time.Second
 	}
 	return !check.At.IsZero() && time.Since(check.At) >= 0 && time.Since(check.At) < ttl
@@ -50,9 +61,27 @@ func (c *Client) SearchVerifiedUpdates(ctx context.Context, query string, settin
 	}, c.Check, cached, emit)
 }
 
+func itemVerifyScore(item model.Item) int {
+	score := 0
+	if item.Password != "" {
+		score += 3
+	}
+	if item.Quality != "" {
+		score += 2
+	}
+	if item.Year != "" {
+		score++
+	}
+	if item.Size != "" {
+		score++
+	}
+	return score
+}
+
 func verifyUpdates(ctx context.Context, fetch func(context.Context, func([]model.Item)) error, check func(context.Context, model.Item) (model.Check, error), cached map[string]model.Check, emit func(VerifiedUpdate)) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
+
 	type sourceUpdate struct {
 		items []model.Item
 		done  bool
@@ -62,8 +91,9 @@ func verifyUpdates(ctx context.Context, fetch func(context.Context, func([]model
 		item   model.Item
 		result model.Check
 	}
-	source := make(chan sourceUpdate, 1)
-	finished := make(chan checkedItem, 4)
+
+	source := make(chan sourceUpdate, 2)
+	finished := make(chan checkedItem, verifyMaxActive)
 	go func() {
 		send := func(update sourceUpdate) {
 			select {
@@ -75,7 +105,34 @@ func verifyUpdates(ctx context.Context, fetch func(context.Context, func([]model
 		send(sourceUpdate{done: true, err: err})
 	}()
 
-	var all, queued []model.Item
+	var all []model.Item
+	// Per-drive priority queues so every cloud provider runs in parallel
+	// instead of one provider monopolizing the head of a FIFO queue.
+	queues := map[string][]model.Item{}
+	driveOrder := []string{}
+	driveCursor := 0
+	queuedCount := 0
+
+	enqueue := func(batch []model.Item) {
+		if len(batch) == 0 {
+			return
+		}
+		grouped := map[string][]model.Item{}
+		for _, item := range batch {
+			if _, exists := queues[item.Drive]; !exists {
+				driveOrder = append(driveOrder, item.Drive)
+			}
+			grouped[item.Drive] = append(grouped[item.Drive], item)
+		}
+		for drive, list := range grouped {
+			slices.SortStableFunc(list, func(a, b model.Item) int {
+				return itemVerifyScore(b) - itemVerifyScore(a)
+			})
+			queues[drive] = append(queues[drive], list...)
+			queuedCount += len(list)
+		}
+	}
+
 	checks := map[string]model.Check{}
 	scheduled := map[string]bool{}
 	current := map[string]string{}
@@ -85,7 +142,8 @@ func verifyUpdates(ctx context.Context, fetch func(context.Context, func([]model
 	searching, dirty := true, false
 	var searchErr error
 	var lastEmit time.Time
-	lastValid := 0
+	validEmitted := 0
+
 	flush := func() {
 		if !dirty || ctx.Err() != nil {
 			return
@@ -109,54 +167,125 @@ func verifyUpdates(ctx context.Context, fetch func(context.Context, func([]model
 			}
 		}
 		emit(VerifiedUpdate{Items: valid, All: slices.Clone(all), Checks: maps.Clone(checks), Progress: progress})
-		lastEmit, lastValid, dirty = time.Now(), len(valid), false
+		lastEmit, validEmitted, dirty = time.Now(), len(valid), false
 	}
-	ticker := time.NewTicker(100 * time.Millisecond)
-	defer ticker.Stop()
+
+	var wakeTimer *time.Timer
+	var wakeC <-chan time.Time
+	resetWake := func(d time.Duration) {
+		if wakeTimer == nil {
+			wakeTimer = time.NewTimer(d)
+		} else {
+			if !wakeTimer.Stop() {
+				select {
+				case <-wakeTimer.C:
+				default:
+				}
+			}
+			wakeTimer.Reset(d)
+		}
+		wakeC = wakeTimer.C
+	}
+	stopWake := func() {
+		if wakeTimer != nil {
+			if !wakeTimer.Stop() {
+				select {
+				case <-wakeTimer.C:
+				default:
+				}
+			}
+		}
+		wakeC = nil
+	}
+	defer stopWake()
+
 	for {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		// At most four requests in total, two per provider, and at least
-		// 250 ms between starts for one provider. A slow provider cannot
-		// occupy all slots or block later sources from producing results.
-		for i := 0; i < len(queued) && active < 4; {
-			item := queued[i]
-			key := CheckKey(item)
-			if current[item.ID] != key {
-				queued = slices.Delete(queued, i, i+1)
-				continue
-			}
-			if activeByDrive[item.Drive] >= 2 || time.Now().Before(nextByDrive[item.Drive]) {
-				i++
-				continue
-			}
-			queued = slices.Delete(queued, i, i+1)
-			active++
-			activeByDrive[item.Drive]++
-			nextByDrive[item.Drive] = time.Now().Add(250 * time.Millisecond)
-			go func() {
-				result, err := check(ctx, item)
-				if err != nil {
-					result = model.Check{State: "uncertain", Summary: "Link check failed. Try again later."}
-					if errors.Is(err, context.DeadlineExceeded) {
-						result.Summary = "Link check timed out. Try again later."
+
+		// Schedule across drives round-robin up to verifyMaxActive (16 total, 4 per drive).
+		now := time.Now()
+		var earliestPace time.Time
+		for active < verifyMaxActive && queuedCount > 0 && len(driveOrder) > 0 {
+			launched := false
+			for tried := 0; tried < len(driveOrder) && active < verifyMaxActive; tried++ {
+				idx := (driveCursor + tried) % len(driveOrder)
+				drive := driveOrder[idx]
+				q := queues[drive]
+				for len(q) > 0 && current[q[0].ID] != CheckKey(q[0]) {
+					q = q[1:]
+					queuedCount--
+				}
+				queues[drive] = q
+				if len(q) == 0 {
+					continue
+				}
+				if activeByDrive[drive] >= verifyMaxPerDrive {
+					continue
+				}
+				if readyAt := nextByDrive[drive]; now.Before(readyAt) {
+					if earliestPace.IsZero() || readyAt.Before(earliestPace) {
+						earliestPace = readyAt
 					}
+					continue
 				}
-				if result.State != "ok" && result.State != "bad" && result.State != "locked" && result.State != "unsupported" && result.State != "uncertain" {
-					result = model.Check{State: "uncertain"}
-				}
-				result.At = time.Now()
-				select {
-				case finished <- checkedItem{item, result}:
-				case <-ctx.Done():
-				}
-			}()
+				item := q[0]
+				queues[drive] = q[1:]
+				queuedCount--
+				driveCursor = (idx + 1) % len(driveOrder)
+				active++
+				activeByDrive[drive]++
+				nextByDrive[drive] = now.Add(verifyDrivePace)
+				launched = true
+				go func(it model.Item) {
+					result, err := check(ctx, it)
+					if err != nil {
+						result = model.Check{State: "uncertain", Summary: "Link check failed. Try again later."}
+						if errors.Is(err, context.DeadlineExceeded) {
+							result.Summary = "Link check timed out. Try again later."
+						}
+					}
+					if result.State != "ok" && result.State != "bad" && result.State != "locked" && result.State != "unsupported" && result.State != "uncertain" {
+						result = model.Check{State: "uncertain"}
+					}
+					result.At = time.Now()
+					select {
+					case finished <- checkedItem{it, result}:
+					case <-ctx.Done():
+					}
+				}(item)
+				break
+			}
+			if !launched {
+				break
+			}
 		}
-		if !searching && len(queued) == 0 && active == 0 {
+
+		if !searching && queuedCount == 0 && active == 0 {
 			flush()
 			return searchErr
 		}
+
+		// Compute exact next wake time: either drive pace expiry or dirty flush interval.
+		var nextWake time.Duration
+		if active < verifyMaxActive && queuedCount > 0 && !earliestPace.IsZero() {
+			nextWake = max(time.Millisecond, time.Until(earliestPace))
+		}
+		if dirty {
+			flushWait := verifyFlushInterval - time.Since(lastEmit)
+			if flushWait <= 0 {
+				flush()
+			} else if nextWake == 0 || flushWait < nextWake {
+				nextWake = flushWait
+			}
+		}
+		if nextWake > 0 {
+			resetWake(nextWake)
+		} else {
+			stopWake()
+		}
+
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
@@ -165,6 +294,7 @@ func verifyUpdates(ctx context.Context, fetch func(context.Context, func([]model
 				searching, searchErr = false, update.err
 			} else {
 				all = MergeItems(all, update.items)
+				var fresh []model.Item
 				for _, item := range all {
 					key := CheckKey(item)
 					current[item.ID] = key
@@ -177,9 +307,10 @@ func verifyUpdates(ctx context.Context, fetch func(context.Context, func([]model
 					} else if value, ok := cached[key]; ok && FreshCheck(value) {
 						checks[key] = value
 					} else {
-						queued = append(queued, item)
+						fresh = append(fresh, item)
 					}
 				}
+				enqueue(fresh)
 			}
 			dirty = true
 			flush()
@@ -190,12 +321,13 @@ func verifyUpdates(ctx context.Context, fetch func(context.Context, func([]model
 			if current[done.item.ID] == key {
 				checks[key] = done.result
 				dirty = true
-				if lastValid == 0 && done.result.State == "ok" {
-					flush() // The first usable result should appear immediately.
+				// Stream the first screen of usable links immediately without waiting for batch throttle.
+				if done.result.State == "ok" && validEmitted < verifyImmediateFlushes {
+					flush()
 				}
 			}
-		case <-ticker.C:
-			if time.Since(lastEmit) >= 150*time.Millisecond {
+		case <-wakeC:
+			if dirty && time.Since(lastEmit) >= verifyFlushInterval {
 				flush()
 			}
 		}

@@ -4,30 +4,40 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"github.com/cuikaipeng/panreel/internal/model"
-	"github.com/egoist/mygo/ui"
 	"image/png"
 	"os"
 	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/cuikaipeng/panreel/internal/model"
+	"github.com/cuikaipeng/panreel/internal/search"
+	"github.com/egoist/mygo/ui"
 )
 
-func TestMinimumWindowLayoutsWithoutAppShortcuts(t *testing.T) {
+func TestMinimumWindowLayoutsAndShortcuts(t *testing.T) {
 	for _, lang := range []string{"zh-Hans", "en"} {
 		for _, theme := range []string{"light", "dark"} {
 			t.Run(lang+"/"+theme, func(t *testing.T) {
 				a := newApp()
 				a.prefs.Language = lang
 				a.prefs.Theme = theme
-				a.online = true
+				a.syncPrefsSignals()
+				a.online.Set(true)
 				a.settings.Channels = []string{"example_channel"}
-				a.searched = "sample"
-				a.items = []model.Item{{ID: "one", Title: "Sample result", Drive: "quark", URL: "https://pan.quark.cn/s/example", Quality: "4K", Year: "2026", Sources: []string{"plugin:test"}}}
-				tt := ui.NewTester(a.view, 960, 640)
+				a.restoreDraft()
+				a.searched.Set("sample")
+				a.query.Set("sample")
+				a.validItems.Set([]model.Item{{
+					ID: "one", Title: "Sample result", Drive: "quark",
+					URL: "https://pan.quark.cn/s/example", Password: "abcd",
+					Quality: "4K", Year: "2026", Sources: []string{"plugin:test"},
+				}})
+				tt := ui.NewTesterWith(a.view, 960, 640, ui.TesterOptions{Dark: theme == "dark"})
+				t.Cleanup(tt.Close)
 				visible := func(name string) {
 					t.Helper()
-					info, ok := tt.Access(name)
+					info, ok := tt.AccessNamed(name)
 					if !ok || info.Offscreen || info.Bounds.X < 0 || info.Bounds.X+info.Bounds.W > 961 || info.Bounds.Y+info.Bounds.H > 641 {
 						t.Fatalf("%q missing or clipped: %+v", name, info)
 					}
@@ -38,48 +48,42 @@ func TestMinimumWindowLayoutsWithoutAppShortcuts(t *testing.T) {
 				if err := tt.Click("Sample result"); err != nil {
 					t.Fatal(err)
 				}
-				tt.Scroll(820, 520, 0, 400)
+				visible(a.tr("打开分享链接"))
 				visible(a.tr("加入收藏"))
-				a.navigate("sources")
-				tt.Frame()
-				if _, ok := tt.Access(a.tr("保存并应用")); ok {
-					t.Fatal("manual save button remains")
+
+				// Verify keyboard shortcuts navigate cleanly.
+				tt.Key(ui.Cmd, ui.Key4)
+				if a.page.Peek() != pageSources {
+					t.Fatal("Cmd+4 did not navigate to sources")
 				}
-				a.sourceTab = sourceTabChannels
-				tt.Frame()
 				for _, key := range []string{"添加 Telegram 频道", "添加频道", "全选频道"} {
 					visible(a.tr(key))
 				}
-				for _, key := range []ui.Key{ui.KeyK, ui.KeyF, ui.KeyB, ui.Key1, ui.KeyR, ui.KeyS} {
-					tt.Key(ui.Cmd, key)
-				}
-				if a.page != "sources" {
-					t.Fatal("removed shortcuts changed application state")
-				}
-				if _, ok := tt.Access(a.tr("Command palette")); ok {
-					t.Fatal("command palette still exists")
-				}
-				for _, tab := range preferenceTabs {
-					if tab == "Shortcuts" {
-						t.Fatal("shortcut settings still exist")
-					}
+				tt.Key(ui.Cmd, ui.KeyComma)
+				if a.page.Peek() != pageSettings {
+					t.Fatal("Cmd+, did not open preferences")
 				}
 				for tab := range preferenceTabs {
-					a.prefsTab = tab
-					prefs := ui.NewTester(a.preferencesView, 760, 560)
-					if tab == 2 {
-						if err := prefs.Click(a.tr(model.ProxySystem)); err != nil {
+					a.prefsTab.Set(tab)
+					tt.Frame()
+					if tab == preferencesEngine {
+						if err := tt.Click(a.tr(model.ProxySystem)); err != nil {
 							t.Fatal(err)
 						}
-						if err := prefs.Click(a.tr(model.ProxyManual)); err != nil {
+						if err := tt.Click(a.tr(model.ProxyManual)); err != nil {
 							t.Fatal(err)
 						}
-						info, ok := prefs.AccessByRole(ui.RoleTextField, a.tr("代理地址"))
+						info, ok := tt.AccessByRole(ui.RoleTextField, a.tr("代理地址"))
 						if !ok || !info.Password || info.Offscreen {
 							t.Fatal("proxy field not protected or accessible")
 						}
 					}
 				}
+				tt.Key(ui.Cmd, ui.KeyK)
+				if a.page.Peek() != pageSearch {
+					t.Fatal("Cmd+K did not focus search page")
+				}
+				assertCleanReactive(t, tt)
 			})
 		}
 	}
@@ -87,23 +91,32 @@ func TestMinimumWindowLayoutsWithoutAppShortcuts(t *testing.T) {
 
 func TestLocaleSwitchKeepsSelectionsAndMessages(t *testing.T) {
 	a := newApp()
-	a.searchFilters.drive = "115 网盘"
-	a.sourceChoice = "仅 Telegram"
+	sf := a.searchFilters.Peek()
+	sf.drive = "115"
+	a.searchFilters.Set(sf)
+	a.sourceMode.Set(sourceTG)
 	a.prefs.Language = "zh-Hans"
+	a.syncLocaleSignal()
 	a.noticef("Added %d channels", 42)
-	if a.tr(a.message, a.messageArgs...) != "已添加 42 个频道" {
+	if a.toast.Peek().msg.text(a) != "已添加 42 个频道" {
 		t.Fatal("status not translated to Chinese")
 	}
 	a.prefs.Language = "en"
-	if a.tr(a.message, a.messageArgs...) != "Added 42 channels" {
+	a.syncLocaleSignal()
+	if a.toast.Peek().msg.text(a) != "Added 42 channels" {
 		t.Fatal("status not translated from stored arguments")
 	}
-	if a.searchFilters.drive != "115 网盘" || a.sourceChoice != "仅 Telegram" {
+	if a.searchFilters.Peek().drive != "115" || a.sourceMode.Peek() != sourceTG {
 		t.Fatal("locale changed filter values")
 	}
 	for key := range dictionaries["en"] {
 		if dictionaries["zh-Hans"][key] == "" {
 			t.Fatalf("missing Chinese translation %q", key)
+		}
+	}
+	for key := range dictionaries["zh-Hans"] {
+		if dictionaries["en"][key] == "" {
+			t.Fatalf("missing English translation %q", key)
 		}
 	}
 }
@@ -128,39 +141,39 @@ func TestUpdateCheckDownloadFailureAndShutdown(t *testing.T) {
 	}
 	a.checkUpdates()
 	drain()
-	if a.availableUpdate == nil || a.updateChecking {
+	if a.availableUpdate.Peek() == nil || a.updateChecking.Peek() {
 		t.Fatal("update not offered")
 	}
 	a.downloadUpdate()
 	drain()
-	if a.updateReady || a.updateDownloading || a.updateErr == "" {
+	if a.updateReady.Peek() || a.updateDownloading.Peek() || a.updateErr.Peek() == "" {
 		t.Fatal("failed verification became installable")
 	}
-	a.availableUpdate.prepare = func(context.Context, func(int64, int64)) error { return nil }
+	a.availableUpdate.Peek().prepare = func(context.Context, func(int64, int64)) error { return nil }
 	a.downloadUpdate()
 	drain()
-	if !a.updateReady {
+	if !a.updateReady.Peek() {
 		t.Fatal("successful preparation not ready")
 	}
-	a.updateReady = false
+	a.updateReady.Set(false)
 	findAppUpdate = func(context.Context) (*appUpdate, error) {
 		return nil, fmt.Errorf("network: %w", context.DeadlineExceeded)
 	}
 	a.checkUpdates()
 	drain()
-	if a.updateStatus.key != "The update server could not be reached. Check your network and try again." {
+	if a.updateStatus.Peek().key != "The update server could not be reached. Check your network and try again." {
 		t.Fatal("timeout has no actionable message")
 	}
-	a.updateReady = false
+	a.updateReady.Set(false)
 	a.checkUpdates()
 	a.closed = true
 	drain()
-	if !a.updateChecking {
+	if !a.updateChecking.Peek() {
 		t.Fatal("late callback mutated closed UI")
 	}
 }
 
-// Optional visual artifacts use the same native views as the shipped program.
+// Optional visual artifacts render real native views for design inspection.
 func TestRenderDesktopArtifacts(t *testing.T) {
 	dest := os.Getenv("PANREEL_UI_ARTIFACTS")
 	if dest == "" {
@@ -169,38 +182,120 @@ func TestRenderDesktopArtifacts(t *testing.T) {
 	if err := os.MkdirAll(dest, 0755); err != nil {
 		t.Fatal(err)
 	}
+
+	now := time.Date(2026, 12, 30, 10, 30, 0, 0, time.UTC)
+	sampleItems := []model.Item{
+		{
+			ID: "1", Drive: "quark", Title: "沙丘2 Dune: Part Two (2024) 4K Remux 杜比视界 中英特效字幕",
+			Description: "2160p UHD BluRay Remux HEVC TrueHD 7.1 Atmos，内封简繁中英双语字幕。",
+			URL:         "https://pan.quark.cn/s/dune2demo", Password: "8848",
+			Quality: "4K", Year: "2024", Subtitle: "中英字幕", Size: "68.4 GB",
+			Sources: []string{"tg:pan_4k_hub", "plugin:pansearch"}, PublishedAt: now,
+		},
+		{
+			ID: "2", Drive: "aliyun", Title: "星际穿越 Interstellar (2014) IMAX 4K HDR 60fps 收藏版",
+			URL: "https://www.alipan.com/s/interstellardemo", Password: "k9x2",
+			Quality: "4K", Year: "2014", Subtitle: "中文字幕", Size: "32.1 GB",
+			Sources: []string{"plugin:aliso"}, PublishedAt: now.Add(-24 * time.Hour),
+		},
+		{
+			ID: "3", Drive: "baidu", Title: "奥本海默 Oppenheimer (2023) 1080P 蓝光原盘 中英双字",
+			URL: "https://pan.baidu.com/s/oppenheimer", Password: "op23",
+			Quality: "1080P", Year: "2023", Subtitle: "中英字幕", Size: "18.6 GB",
+			Sources: []string{"tg:bd_cinema"}, PublishedAt: now.Add(-48 * time.Hour),
+		},
+		{
+			ID: "4", Drive: "115", Title: "银翼杀手2049 Blade Runner 2049 (2017) 4K UHD HDR10",
+			URL:     "https://115.com/s/br2049",
+			Quality: "4K", Year: "2017", Subtitle: "中英字幕", Size: "54.2 GB",
+			Sources: []string{"plugin:libvio"}, PublishedAt: now.Add(-72 * time.Hour),
+		},
+		{
+			ID: "5", Drive: "123", Title: "盗梦空间 Inception (2010) 4K 蓝光重制版 国英双音轨",
+			URL:     "https://www.123pan.com/s/inception",
+			Quality: "4K", Year: "2010", Subtitle: "中英字幕", Size: "24.8 GB",
+			Sources: []string{"plugin:pansou"}, PublishedAt: now.Add(-96 * time.Hour),
+		},
+	}
+	checks := map[string]model.Check{}
+	for _, it := range sampleItems {
+		checks[linkCheckKey(it)] = model.Check{State: "ok", Summary: "Share link is accessible", At: now}
+	}
+
+	save := func(name string, tt *ui.Tester) {
+		t.Helper()
+		tt.Advance(250 * time.Millisecond)
+		f, err := os.Create(filepath.Join(dest, name+".png"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = png.Encode(f, tt.Image())
+		closeErr := f.Close()
+		if err != nil || closeErr != nil {
+			t.Fatal(err, closeErr)
+		}
+	}
+
 	for _, lang := range []string{"zh-Hans", "en"} {
 		for _, theme := range []string{"light", "dark"} {
 			a := newApp()
 			a.prefs.Language = lang
 			a.prefs.Theme = theme
-			a.online = true
-			for _, page := range []string{"search", "sources", "history", "saved"} {
-				a.page = page
-				tt := ui.NewTester(a.view, 960, 640)
-				f, err := os.Create(filepath.Join(dest, fmt.Sprintf("%s-%s-%s.png", page, lang, theme)))
-				if err != nil {
-					t.Fatal(err)
-				}
-				err = png.Encode(f, tt.Image())
-				f.Close()
-				if err != nil {
-					t.Fatal(err)
-				}
-			}
-			for tab := range preferenceTabs {
-				a.prefsTab = tab
-				tt := ui.NewTester(a.preferencesView, 760, 560)
-				f, err := os.Create(filepath.Join(dest, fmt.Sprintf("preferences-%d-%s-%s.png", tab, lang, theme)))
-				if err != nil {
-					t.Fatal(err)
-				}
-				err = png.Encode(f, tt.Image())
-				f.Close()
-				if err != nil {
-					t.Fatal(err)
-				}
-			}
+			a.syncPrefsSignals()
+			a.online.Set(true)
+			a.settings.Channels = []string{"pan_4k_hub", "bd_cinema", "quark_daily"}
+			a.settings.CustomChannels = []string{"pan_4k_hub", "bd_cinema", "quark_daily"}
+			a.restoreDraft()
+			a.history.Set([]model.History{
+				{Query: "沙丘2 4K", At: now},
+				{Query: "星际穿越 IMAX", At: now.Add(-2 * time.Hour)},
+				{Query: "奥本海默", At: now.Add(-6 * time.Hour)},
+				{Query: "银翼杀手2049", At: now.Add(-24 * time.Hour)},
+			})
+			a.saved.Set(sampleItems[:2])
+
+			tt := ui.NewTesterWith(a.view, 1200, 760, ui.TesterOptions{Dark: theme == "dark"})
+			// 1. Hero home
+			tt.SetTitleBar(ui.TitleBar{Height: 46, Left: 72, ControlsLeft: 18, Bottom: 30})
+			save(fmt.Sprintf("hero-%s-%s", lang, theme), tt)
+
+			// 2. Active search results with detail pane
+			a.query.Set("沙丘2 4K")
+			a.searched.Set("沙丘2 4K")
+			a.validItems.Set(sampleItems)
+			a.allItems.Set(sampleItems)
+			a.resultChecks.Set(checks)
+			a.verification.Set(search.VerificationProgress{Found: 12, Checked: 12, Valid: 5, Invalid: 4, Unconfirmed: 3})
+			a.searchStatus.Set("Search complete")
+			a.searchElapsed.Set(1400 * time.Millisecond)
+			a.selectedSearch.Set("1")
+			tt.Frame()
+			save(fmt.Sprintf("results-%s-%s", lang, theme), tt)
+
+			// 3. Sources (Channels & Drives)
+			a.navigate(pageSources)
+			a.sourceTab.Set(sourceTabChannels)
+			tt.Frame()
+			save(fmt.Sprintf("sources-channels-%s-%s", lang, theme), tt)
+
+			a.sourceTab.Set(sourceTabDrives)
+			tt.Frame()
+			save(fmt.Sprintf("sources-drives-%s-%s", lang, theme), tt)
+
+			// 4. Settings (General, Appearance & Engine)
+			a.openPreferencesTab(preferencesGeneral)
+			tt.Frame()
+			save(fmt.Sprintf("settings-general-%s-%s", lang, theme), tt)
+
+			a.openPreferencesTab(preferencesAppearance)
+			tt.Frame()
+			save(fmt.Sprintf("settings-appearance-%s-%s", lang, theme), tt)
+
+			a.openPreferencesTab(preferencesEngine)
+			tt.Frame()
+			save(fmt.Sprintf("settings-engine-%s-%s", lang, theme), tt)
+
+			tt.Close()
 		}
 	}
 }

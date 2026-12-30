@@ -13,6 +13,7 @@ import (
 	"github.com/cuikaipeng/panreel/internal/engineupdate"
 	"github.com/cuikaipeng/panreel/internal/model"
 	"github.com/cuikaipeng/panreel/internal/search"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -23,7 +24,7 @@ func (a *app) loadEngineVersion() {
 	installed, err := u.Active()
 	selected := catalog.Bundled
 	if err != nil {
-		a.engineUpdateStatus = msg("The installed engine is damaged. Using the bundled version.")
+		a.engineUpdateStatus.Set(msg("The installed engine is damaged. Using the bundled version."))
 		_ = u.Activate(nil)
 		installed = nil
 	}
@@ -34,9 +35,7 @@ func (a *app) loadEngineVersion() {
 		selected = installed.Release.Catalog
 	}
 	catalog.SetCurrent(selected)
-	// On launch this is the same engine, not an upgrade: do not re-enable
-	// newly introduced plugins that the user has since disabled. Filtering
-	// also recovers a crash between saving settings and moving the pointer.
+	a.catalogRev.Set(selected.Revision)
 	a.settings = model.ReconcileEngine(a.settings, selected, selected)
 	a.restoreDraft()
 }
@@ -53,7 +52,7 @@ func (a *app) watchEngineUpdates() {
 			case <-a.ctx.Done():
 				return
 			case <-ticker.C:
-				a.update(func() {
+				a.post(func() {
 					if a.prefs.CheckEngineUpdates {
 						a.checkEngineUpdate()
 					}
@@ -64,11 +63,11 @@ func (a *app) watchEngineUpdates() {
 }
 
 func (a *app) checkEngineUpdate() {
-	if a.closed || a.engine == nil || a.engineChecking || a.engineUpdating {
+	if a.closed || a.engine == nil || a.engineChecking.Peek() || a.engineUpdating.Peek() {
 		return
 	}
-	a.engineChecking = true
-	a.engineUpdateStatus = msg("Checking PanSou…")
+	a.engineChecking.Set(true)
+	a.engineUpdateStatus.Set(msg("Checking PanSou…"))
 	u := newEngineUpdater(a.engine.DataDir, a.settings)
 	current := catalog.Current().Revision
 	var installedAt time.Time
@@ -80,39 +79,40 @@ func (a *app) checkEngineUpdate() {
 	go func() {
 		defer cancel()
 		r, err := u.Check(ctx, current, installedAt)
-		a.update(func() {
-			a.engineChecking = false
+		a.post(func() {
+			a.engineChecking.Set(false)
 			a.engineUpdateCancel = nil
 			switch {
 			case errors.Is(err, engineupdate.ErrNotPublished):
-				a.engineUpdateStatus = msg("The PanSou update channel is not published yet. The bundled engine remains available.")
+				a.engineUpdateStatus.Set(msg("The PanSou update channel is not published yet. The bundled engine remains available."))
 			case err != nil:
-				a.engineUpdateStatus = msg("PanSou update check failed. Try again later.")
+				a.engineUpdateStatus.Set(msg("PanSou update check failed. Try again later."))
 			case r == nil:
-				a.engineAvailable = nil
-				a.engineUpdateStatus = msg("PanSou is up to date.")
+				a.engineAvailable.Set(nil)
+				a.engineUpdateStatus.Set(msg("PanSou is up to date."))
 			default:
-				a.engineAvailable = r
-				a.engineUpdateStatus = msg("PanSou %s is available", r.Revision[:12])
+				a.engineAvailable.Set(r)
+				a.engineUpdateStatus.Set(msg("PanSou %s is available", r.Revision[:min(12, len(r.Revision))]))
 			}
 		})
 	}()
 }
 
 func (a *app) installEngineUpdate() {
-	if a.closed || a.engine == nil || a.engineAvailable == nil || a.engineChecking || a.engineUpdating || a.starting || a.loading {
+	avail := a.engineAvailable.Peek()
+	if a.closed || a.engine == nil || avail == nil || a.engineChecking.Peek() || a.engineUpdating.Peek() || a.starting.Peek() || a.loading.Peek() {
 		return
 	}
-	if !a.flushSettings() || a.engineRestartPending {
+	if !a.flushSettings() || a.engineRestartPending.Peek() {
 		return
 	}
-	a.engineUpdating = true
+	a.engineUpdating.Set(true)
 	a.cancelLinkCheck()
-	a.engineDownloaded, a.engineTotal = 0, 0
-	a.engineUpdateStatus = msg("Downloading and checking PanSou…")
-	a.refreshViews()
+	a.engineDownloaded.Set(0)
+	a.engineTotal.Set(0)
+	a.engineUpdateStatus.Set(msg("Downloading and checking PanSou…"))
 	u := newEngineUpdater(a.engine.DataDir, a.settings)
-	release := *a.engineAvailable
+	release := *avail
 	before, previous := a.settings.Clone(), catalog.Current()
 	previousInstall := a.engineInstalled
 	ctx, cancel := context.WithTimeout(a.ctx, 10*time.Minute)
@@ -123,11 +123,11 @@ func (a *app) installEngineUpdate() {
 		bytes.Store(n)
 		total.Store(size)
 		if queued.CompareAndSwap(false, true) {
-			a.update(func() {
+			a.post(func() {
 				queued.Store(false)
-				if a.engineUpdating {
-					a.engineDownloaded = bytes.Load()
-					a.engineTotal = total.Load()
+				if a.engineUpdating.Peek() {
+					a.engineDownloaded.Set(bytes.Load())
+					a.engineTotal.Set(total.Load())
 				}
 			})
 		}
@@ -145,26 +145,30 @@ func (a *app) installEngineUpdate() {
 		if err == nil {
 			err = a.switchEngine(ctx, u, installed, next, previousInstall, before, previous)
 		}
-		var health = a.healthSnapshot(ctx)
-		a.update(func() {
-			a.engineUpdating = false
+		health := a.healthSnapshot(ctx)
+		a.post(func() {
+			a.engineUpdating.Set(false)
 			defer func() { a.flushSettings(); a.scheduleEngineApply(); a.checkSelectedResult() }()
 			a.engineUpdateCancel = nil
-			a.online = a.engine.Client() != nil
+			online := a.engine.Client() != nil
+			a.online.Set(online)
 			if err != nil {
-				if a.online {
-					a.engineUpdateStatus = msg("PanSou update failed; the previous engine is still active. %s", err)
+				if online {
+					a.engineUpdateStatus.Set(msg("PanSou update failed; the previous engine is still active. %s", err))
 				} else {
-					a.engineUpdateStatus = msg("PanSou update failed. Restart the engine in Preferences. %s", err)
+					a.engineUpdateStatus.Set(msg("PanSou update failed. Restart the engine in Preferences. %s", err))
 				}
 				return
 			}
 			a.engineInstalled = installed
-			a.engineAvailable = nil
+			a.engineAvailable.Set(nil)
 			a.settings = next
-			a.health = health
+			a.health.Set(health)
 			a.draft = model.ReconcileEngine(a.draft, previous, installed.Release.Catalog)
-			a.engineUpdateStatus = msg("PanSou updated. No app restart required.")
+			a.settingsSig.Set(next.Clone())
+			a.draftSig.Set(a.draft.Clone())
+			a.catalogRev.Set(installed.Release.Catalog.Revision)
+			a.engineUpdateStatus.Set(msg("PanSou updated. No app restart required."))
 		})
 	}()
 }
@@ -180,8 +184,6 @@ func (a *app) probeEngine(ctx context.Context, installed *engineupdate.Installed
 	return probe.Start(ctx, settings)
 }
 
-// Commit only after the replacement starts. Roll back process, catalog,
-// configuration and active pointer together if any persistence step fails.
 func (a *app) switchEngine(ctx context.Context, u *engineupdate.Updater, next *engineupdate.Installed, settings model.Settings, old *engineupdate.Installed, oldSettings model.Settings, oldCatalog catalog.Catalog) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -223,55 +225,99 @@ func (a *app) switchEngine(ctx context.Context, u *engineupdate.Updater, next *e
 	return err
 }
 
-func (a *app) updatesPreferences(c *ui.Context) {
-	a.section(c, "PanSou search engine", func() {
-		muted(c, a.tr("Current engine: %s", catalog.Current().Revision[:12]))
-		ui.Checkbox(c, &a.prefs.CheckEngineUpdates, a.tr("Check for PanSou updates every 30 minutes")).Tooltip(a.tr("Only checks while PanReel is running. Updates require your click and replace the engine without reinstalling the app.")).OnChange(func() {
-			a.savePrefs()
-			if a.prefs.CheckEngineUpdates {
-				a.checkEngineUpdate()
-			}
-		})
-		if a.engineUpdateStatus.key != "" {
-			muted(c, a.engineUpdateStatus.text(a))
-		}
-		if a.engineUpdating && a.engineTotal > 0 {
-			muted(c, a.tr("Downloading… %d%%", min(a.engineDownloaded, a.engineTotal)*100/a.engineTotal))
-		}
-		ui.Row(c).Gap(8).Children(func() {
-			button(c, a.tr("Check PanSou updates")).Disabled(a.engineChecking || a.engineUpdating).OnClick(a.checkEngineUpdate)
-			if a.engineAvailable != nil {
-				primaryButton(c, a.tr("Update PanSou")).Disabled(a.engineChecking || a.engineUpdating || a.starting || a.loading || a.engineRestartPending || len(a.pendingSettings) > 0 || a.settingsSaveError != "").OnClick(a.installEngineUpdate)
-			}
-			if a.engineUpdating {
-				button(c, a.tr("Cancel")).OnClick(func() {
-					if a.engineUpdateCancel != nil {
-						a.engineUpdateCancel()
-					}
-				})
-			}
-		})
-		if a.engineAvailable != nil && a.loading {
-			muted(c, a.tr("Finish searching before updating."))
-		}
-	})
-	a.section(c, "PanReel application", func() { a.updatePreferences(c) })
-}
-
-func (a *app) engineUpdateNoticeView(c *ui.Context, pal *palette) {
-	if a.engineAvailable != nil || a.engineUpdating {
-		label := "PanSou update available"
-		if a.engineUpdating {
-			label = "Updating PanSou…"
-		}
-		iconButton(c, "engine-update", engineIcon, a.tr(label), pal, func() { a.openPreferencesTab(preferencesUpdates) }).TextColor(pal.accentInk)
-	}
-}
-
 func (a *app) healthSnapshot(ctx context.Context) search.Health {
 	if c := a.engine.Client(); c != nil {
 		h, _ := c.Health(ctx)
 		return h
 	}
 	return search.Health{}
+}
+
+func (a *app) engineUpdateCard() {
+	ui.Column().Style(surfaceCardStyle, s.Width(s.Fill), s.Padding(18), s.Gap(12)).Children(func() {
+		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(10)).Children(func() {
+			ui.Box().Style(
+				s.Width(32), s.Height(32), s.Radius(8),
+				s.Background(s.Palette.Selection),
+				s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true),
+			).Children(func() {
+				ui.Icon(engineIcon).Style(s.Width(17), s.Height(17), s.TextColor(s.Palette.Accent))
+			})
+			ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
+				ui.Text(a.t("PanSou search engine")).Style(s.FontSize(14), s.FontWeight(s.Semibold))
+				ui.Text(func() string {
+					rev := a.catalogRev.Get()
+					if len(rev) > 12 {
+						rev = rev[:12]
+					}
+					return a.translateFor(a.lang.Get(), "Current engine: %s", rev)
+				}).Style(mutedTextStyle)
+			})
+			ui.Show(func() bool { return a.engineAvailable.Get() != nil }, func() {
+				statusPill(a.t("PanSou update available"), s.Palette.Accent, s.Palette.Selection)
+			})
+		})
+
+		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(12)).Children(func() {
+			ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
+				ui.Text(a.t("Check for PanSou updates every 30 minutes")).Style(s.FontSize(13), s.FontWeight(s.Medium))
+				ui.Text(a.t("Only checks while PanReel is running. Updates require your click and replace the engine without reinstalling the app.")).Style(s.FontSize(12), s.TextColor(mutedInk))
+			})
+			ui.Switch(a.checkEngineUpdSig, "").Label(a.t("Check for PanSou updates every 30 minutes")).OnChange(func() {
+				a.prefs.CheckEngineUpdates = a.checkEngineUpdSig.Peek()
+				a.savePrefs()
+				if a.prefs.CheckEngineUpdates {
+					a.checkEngineUpdate()
+				}
+			})
+		})
+
+		ui.Show(func() bool { return a.engineUpdateStatus.Get().key != "" }, func() {
+			ui.Text(func() string { return a.engineUpdateStatus.Get().textReactive(a) }).Style(mutedTextStyle)
+		})
+
+		ui.Show(func() bool { return a.engineUpdating.Get() && a.engineTotal.Get() > 0 }, func() {
+			ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
+				ui.ProgressBar(func() float64 {
+					total := a.engineTotal.Get()
+					if total <= 0 {
+						return 0
+					}
+					return float64(min(a.engineDownloaded.Get(), total)) / float64(total)
+				}).Style(s.Width(s.Fill), s.Height(6))
+				ui.Text(func() string {
+					total := a.engineTotal.Get()
+					if total <= 0 {
+						return ""
+					}
+					return a.translateFor(a.lang.Get(), "Downloading… %d%%", min(a.engineDownloaded.Get(), total)*100/total)
+				}).Style(mutedTextStyle)
+			})
+		})
+
+		ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+			actionBtn(a.t("Check PanSou updates"), false).
+				Disabled(func() bool { return a.engineChecking.Get() || a.engineUpdating.Get() }).
+				OnClick(a.checkEngineUpdate)
+			ui.Show(func() bool { return a.engineAvailable.Get() != nil }, func() {
+				actionBtn(a.t("Update PanSou"), true).
+					Disabled(func() bool {
+						return a.engineChecking.Get() || a.engineUpdating.Get() || a.starting.Get() ||
+							a.loading.Get() || a.engineRestartPending.Get() || a.settingsSaveError.Get() != ""
+					}).
+					OnClick(a.installEngineUpdate)
+			})
+			ui.Show(a.engineUpdating, func() {
+				actionBtn(a.t("Cancel"), false).OnClick(func() {
+					if a.engineUpdateCancel != nil {
+						a.engineUpdateCancel()
+					}
+				})
+			})
+		})
+
+		ui.Show(func() bool { return a.engineAvailable.Get() != nil && a.loading.Get() }, func() {
+			ui.Text(a.t("Finish searching before updating.")).Style(mutedTextStyle)
+		})
+	})
 }

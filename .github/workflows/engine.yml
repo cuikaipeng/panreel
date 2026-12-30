@@ -13,17 +13,12 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  build:
-    runs-on: macos-latest
+  check:
+    runs-on: ubuntu-latest
     outputs:
       changed: ${{ steps.upstream.outputs.changed }}
+      revision: ${{ steps.upstream.outputs.revision }}
     steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-      - uses: actions/setup-go@v7
-        with:
-          go-version-file: go.mod
       - name: Check upstream commit
         id: upstream
         shell: bash
@@ -38,40 +33,49 @@ jobs:
           fi
           if [ "$revision" != "$previous" ] || [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
             echo 'changed=true' >> "$GITHUB_OUTPUT"
+          else
+            echo 'changed=false' >> "$GITHUB_OUTPUT"
           fi
+
+  build:
+    needs: check
+    if: needs.check.outputs.changed == 'true'
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
       - name: Build desktop-adapted engines
-        if: steps.upstream.outputs.changed == 'true'
         env:
-          UPSTREAM_REVISION: ${{ steps.upstream.outputs.revision }}
+          UPSTREAM_REVISION: ${{ needs.check.outputs.revision }}
           GOFLAGS: -buildvcs=false
         run: go run ./cmd/prepare -revision "$UPSTREAM_REVISION" -platform darwin/arm64,darwin/amd64,windows/amd64
       - name: Verify protocol, empty channels and process lifetime
-        if: steps.upstream.outputs.changed == 'true'
         env:
           PANREEL_ENGINE_TEST: '1'
         run: go test -count=1 ./internal/engine ./internal/model ./internal/search ./internal/engineupdate
       - name: Verify reviewed licenses and assemble archives
-        if: steps.upstream.outputs.changed == 'true'
         run: |
           go run ./cmd/licenses -check
           go run ./cmd/engine-release
       - name: Check engine vulnerabilities before publication
-        if: steps.upstream.outputs.changed == 'true'
         shell: bash
         run: |
           set -euo pipefail
           go install golang.org/x/vuln/cmd/govulncheck@v1.9.0
-          GOFLAGS='-buildvcs=false -modfile=../../../buildtools/pansou.mod -mod=readonly' GOTOOLCHAIN=go1.27.4 govulncheck -C .cache/pansou/source .
+          GOFLAGS='-buildvcs=false -modfile=../../../buildtools/pansou.mod -mod=readonly' GOTOOLCHAIN=go1.27.5 govulncheck -C .cache/pansou/source .
       - uses: actions/upload-artifact@v7
-        if: steps.upstream.outputs.changed == 'true'
         with:
           name: engine-unsigned
           path: build/engine-release/*
           if-no-files-found: error
 
   publish:
-    needs: build
-    if: needs.build.outputs.changed == 'true'
+    needs: [check, build]
+    if: needs.check.outputs.changed == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: write

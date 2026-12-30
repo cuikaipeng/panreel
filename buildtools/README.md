@@ -4,7 +4,7 @@ The engine source is pinned by `cmd/prepare`. The `pansou-*.go.txt` files add lo
 
 ## Reviewed dependency manifest
 
-`pansou.mod` and `pansou.sum` are the desktop engine's dependency manifest and checksums. Builds, integration tests and license collection use them with `-modfile` and `-mod=readonly`, without rewriting the upstream `go.mod`. Go 1.27.4 replaces the older Go 1.25.0 engine toolchain.
+`pansou.mod` and `pansou.sum` are the desktop engine's dependency manifest and checksums. Builds, integration tests and license collection use them with `-modfile` and `-mod=readonly`, without rewriting the upstream `go.mod`. Go 1.27.5 replaces the older Go 1.25.0 engine toolchain.
 
 The app and engine require macOS 13 or later, matching [Go 1.27's supported minimum](https://go.dev/doc/go1.27#linker).
 
@@ -20,7 +20,7 @@ go run ./cmd/licenses -check
 PANREEL_ENGINE_TEST=1 go test -count=1 ./internal/engine ./internal/app
 go install golang.org/x/vuln/cmd/govulncheck@v1.9.0
 govulncheck ./...
-GOFLAGS='-modfile=../../../buildtools/pansou.mod -mod=readonly' GOTOOLCHAIN=go1.27.4 govulncheck -C .cache/pansou/source .
+GOFLAGS='-modfile=../../../buildtools/pansou.mod -mod=readonly' GOTOOLCHAIN=go1.27.5 govulncheck -C .cache/pansou/source .
 ```
 
 These shell examples use POSIX syntax. Both desktop CI and independent engine publication check for reachable known vulnerabilities and fail before distributing affected builds. A clean scan covers the current vulnerability database; it is not a guarantee about undiscovered bugs or third-party service behavior.

@@ -19,8 +19,8 @@
 
 从 [Releases](https://github.com/cuikaipeng/panreel/releases) 下载安装包。
 
-- **macOS 13+**，支持 Apple Silicon / Intel：打开 `panreel-0.1.0.dmg`，将 **PanReel.app** 拖入 **Applications（应用程序）**。
-- **Windows 10/11 x64**：运行 `panreel-setup-0.1.0-amd64.exe`，保留随应用安装的引擎文件。
+- **macOS 13+**，支持 Apple Silicon / Intel：打开 `panreel-0.2.0.dmg`，将 **PanReel.app** 拖入 **Applications（应用程序）**。
+- **Windows 10/11 x64**：运行 `panreel-setup-0.2.0-amd64.exe`，保留随应用安装的引擎文件。
 
 ### macOS 首次启动
 
@@ -59,7 +59,7 @@ Windows 安装包也暂未配置代码签名证书，系统可能显示「未知
 
 ## 开发
 
-需要 Git、Go **1.27.4+**；以下命令使用 pnpm。首次运行会下载固定版本 PanSou 源码及其依赖。
+需要 Git、Go **1.27.5+**；以下命令使用 pnpm。首次运行会下载固定版本 PanSou 源码及其依赖。
 
 ```sh
 pnpm dev            # 一个终端：准备引擎并启动应用

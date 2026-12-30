@@ -105,7 +105,7 @@ func TestVerificationUsesFreshCacheAndRechecksStaleEntries(t *testing.T) {
 	items := []model.Item{{ID: "fresh", Drive: "quark"}, {ID: "stale", Drive: "baidu"}}
 	cached := map[string]model.Check{
 		CheckKey(items[0]): {State: "ok", At: time.Now()},
-		CheckKey(items[1]): {State: "ok", At: time.Now().Add(-6 * time.Minute)},
+		CheckKey(items[1]): {State: "ok", At: time.Now().Add(-11 * time.Minute)},
 	}
 	var last VerifiedUpdate
 	err := verifyUpdates(context.Background(), func(_ context.Context, emit func([]model.Item)) error {
@@ -125,13 +125,14 @@ func TestVerificationUsesFreshCacheAndRechecksStaleEntries(t *testing.T) {
 func TestVerificationLimitsConcurrencyAndCancellationStopsQueuedWork(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	started := make(chan string, 20)
+	started := make(chan string, 40)
 	var active, maximum, calls atomic.Int32
 	var mu sync.Mutex
 	byDrive := map[string]int{}
-	items := make([]model.Item, 0, 20)
-	for i := range 20 {
-		drive := []string{"quark", "baidu"}[i%2]
+	drives := []string{"quark", "baidu", "aliyun", "tianyi", "115"}
+	items := make([]model.Item, 0, 40)
+	for i := range 40 {
+		drive := drives[i%len(drives)]
 		items = append(items, model.Item{ID: fmt.Sprint(i), Drive: drive, URL: fmt.Sprint(i)})
 	}
 	done := make(chan error, 1)
@@ -147,8 +148,8 @@ func TestVerificationLimitsConcurrencyAndCancellationStopsQueuedWork(t *testing.
 			}
 			mu.Lock()
 			byDrive[item.Drive]++
-			if byDrive[item.Drive] > 2 {
-				t.Error("provider concurrency exceeded")
+			if byDrive[item.Drive] > verifyMaxPerDrive {
+				t.Errorf("provider concurrency exceeded: %s=%d", item.Drive, byDrive[item.Drive])
 			}
 			mu.Unlock()
 			started <- item.ID
@@ -156,17 +157,17 @@ func TestVerificationLimitsConcurrencyAndCancellationStopsQueuedWork(t *testing.
 			return model.Check{}, ctx.Err()
 		}, nil, func(VerifiedUpdate) {})
 	}()
-	for range 4 {
+	for range verifyMaxActive {
 		select {
 		case <-started:
 		case <-time.After(2 * time.Second):
-			t.Fatal("worker pool failed to start")
+			t.Fatal("worker pool failed to saturate")
 		}
 	}
 	cancel()
 	select {
 	case err := <-done:
-		if !errors.Is(err, context.Canceled) || maximum.Load() > 4 || calls.Load() != 4 {
+		if !errors.Is(err, context.Canceled) || maximum.Load() > verifyMaxActive || calls.Load() != verifyMaxActive {
 			t.Fatal("cancellation/concurrency failed", err, maximum.Load(), calls.Load())
 		}
 	case <-time.After(time.Second):

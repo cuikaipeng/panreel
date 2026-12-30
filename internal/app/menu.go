@@ -8,12 +8,11 @@ import (
 
 func (a *app) applicationMenu() *mygo.Menu {
 	appItems := []*mygo.MenuItem{
-		{ID: "about", Label: a.tr("About PanReel"), Click: func(*mygo.MenuItem, *mygo.Window) { a.openPreferencesTab(preferencesAbout) }},
+		{ID: "about", Label: a.tr("About PanReel"), Click: func(*mygo.MenuItem, *mygo.Window) { a.openPreferencesTab(preferencesUpdates) }},
 		{ID: "check-updates", Label: a.tr("Check for updates"), Click: func(*mygo.MenuItem, *mygo.Window) {
 			a.openPreferencesTab(preferencesUpdates)
 			a.checkUpdates()
 			a.checkEngineUpdate()
-			a.refreshViews()
 		}},
 		mygo.Separator(),
 		{ID: "preferences", Label: a.tr("Preferences") + "…", Click: func(*mygo.MenuItem, *mygo.Window) { a.openPreferences() }},
@@ -37,8 +36,6 @@ func (a *app) applicationMenu() *mygo.Menu {
 
 	return mygo.NewMenu([]*mygo.MenuItem{
 		{Label: "PanReel", Submenu: appItems},
-		// PanReel has plain text fields, so expose only applicable editing
-		// actions. Native roles keep validation tied to the focused field.
 		{Role: mygo.RoleEditMenu, Label: a.tr("Edit"), Submenu: []*mygo.MenuItem{
 			{Role: mygo.RoleUndo}, {Role: mygo.RoleRedo},
 			mygo.Separator(),

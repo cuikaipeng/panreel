@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/cuikaipeng/panreel/internal/model"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -29,17 +30,15 @@ const (
 	engineApplyDelay   = 600 * time.Millisecond
 )
 
-// Text may temporarily be incomplete. Keep it in the editor, but only commit
-// valid fields, independently of edits in another field or window.
 func (a *app) queueSetting(field string) {
 	a.markSetting(field)
 	a.stopSettingsSave()
 	if a.window == nil && a.dispatch == nil {
-		return // Headless callers can flush explicitly, without background UI writes.
+		return
 	}
 	version := a.settingsSaveVersion
 	a.settingsSaveTimer = time.AfterFunc(settingsSaveDelay, func() {
-		a.update(func() {
+		a.post(func() {
 			if version == a.settingsSaveVersion {
 				a.flushSettings()
 			}
@@ -50,10 +49,13 @@ func (a *app) queueSetting(field string) {
 func (a *app) markSetting(field string) {
 	if a.pendingSettings == nil {
 		a.pendingSettings = map[string]bool{}
-		a.settingErrors = map[string]string{}
 	}
 	a.pendingSettings[field] = true
-	delete(a.settingErrors, field)
+	errs := maps.Clone(a.settingErrors.Peek())
+	if _, existed := errs[field]; existed {
+		delete(errs, field)
+		a.settingErrors.Set(errs)
+	}
 }
 
 func (a *app) changeSetting(field string) bool {
@@ -69,100 +71,114 @@ func (a *app) stopSettingsSave() {
 	}
 }
 
-func (a *app) settingValue(s model.Settings, field string) (model.Settings, error) {
-	s = s.Clone()
+func (a *app) settingValue(cur model.Settings, field string) (model.Settings, error) {
+	cur = cur.Clone()
 	var err error
 	switch field {
 	case settingProxy:
-		s.ProxyMode, s.Proxy = a.draft.ProxyMode, strings.TrimSpace(a.draft.Proxy)
+		a.draft.ProxyMode = a.proxyModeSig.Peek()
+		a.draft.Proxy = a.proxyURLSig.Peek()
+		cur.ProxyMode, cur.Proxy = a.draft.ProxyMode, strings.TrimSpace(a.draft.Proxy)
 	case settingTimeout:
-		s.Timeout, err = strconv.Atoi(strings.TrimSpace(a.timeoutText))
+		cur.Timeout, err = strconv.Atoi(strings.TrimSpace(a.timeoutText.Peek()))
 		if err != nil {
-			return s, fmt.Errorf("请输入有效的超时秒数")
+			return cur, fmt.Errorf("请输入有效的超时秒数")
 		}
 	case settingConcurrency:
-		s.Concurrency, err = strconv.Atoi(strings.TrimSpace(a.concurrencyText))
+		cur.Concurrency, err = strconv.Atoi(strings.TrimSpace(a.concurrencyText.Peek()))
 		if err != nil {
-			return s, fmt.Errorf("请输入有效的并发数")
+			return cur, fmt.Errorf("请输入有效的并发数")
 		}
 	case settingCache:
-		s.CacheMB, err = strconv.Atoi(strings.TrimSpace(a.cacheText))
+		cur.CacheMB, err = strconv.Atoi(strings.TrimSpace(a.cacheText.Peek()))
 		if err != nil {
-			return s, fmt.Errorf("请输入有效的缓存上限")
+			return cur, fmt.Errorf("请输入有效的缓存上限")
 		}
 	case settingInclude:
-		s.Include = a.draft.Include
+		a.draft.Include = a.includeText.Peek()
+		cur.Include = a.draft.Include
 	case settingExclude:
-		s.Exclude = a.draft.Exclude
+		a.draft.Exclude = a.excludeText.Peek()
+		cur.Exclude = a.draft.Exclude
 	case settingExtensions:
-		s.Extensions = json.RawMessage(strings.TrimSpace(a.extensionsText))
+		cur.Extensions = json.RawMessage(strings.TrimSpace(a.extensionsText.Peek()))
 	case settingChannels:
-		s.Channels, s.CustomChannels = slices.Clone(a.draft.Channels), slices.Clone(a.draft.CustomChannels)
+		cur.Channels = slices.Clone(a.draft.Channels)
+		cur.CustomChannels = slices.Clone(a.draft.CustomChannels)
 	case settingPlugins:
-		s.Plugins = slices.Clone(a.draft.Plugins)
+		cur.Plugins = slices.Clone(a.draft.Plugins)
 	case settingDrives:
-		s.Drives = slices.Clone(a.draft.EnabledDrives())
+		cur.Drives = slices.Clone(a.draft.EnabledDrives())
 	default:
 		key, ok := strings.CutPrefix(field, "plugin:")
 		if !ok {
-			return s, fmt.Errorf("unknown setting")
+			return cur, fmt.Errorf("unknown setting")
 		}
-		if s.PluginEnv == nil {
-			s.PluginEnv = map[string]string{}
+		if cur.PluginEnv == nil {
+			cur.PluginEnv = map[string]string{}
 		}
-		s.PluginEnv[key] = a.draft.PluginEnv[key]
+		if sig, exists := a.pluginEnvSignals[key]; exists {
+			a.draft.PluginEnv[key] = sig.Peek()
+		}
+		cur.PluginEnv[key] = a.draft.PluginEnv[key]
 	}
-	return s, s.Validate()
+	return cur, cur.Validate()
 }
 
-// Returns false only when a valid edit could not be persisted. Invalid text
-// stays beside its own error; it never blocks unrelated source/settings edits.
+// flushSettings commits all valid pending edits without blocking on invalid fields.
 func (a *app) flushSettings() bool {
 	a.stopSettingsSave()
-	if a.engineUpdating {
+	if a.engineUpdating.Peek() {
 		return len(a.pendingSettings) == 0
 	}
 	next := a.settings.Clone()
+	errs := maps.Clone(a.settingErrors.Peek())
+	if errs == nil {
+		errs = map[string]string{}
+	}
 	var valid []string
 	for _, field := range slices.Sorted(maps.Keys(a.pendingSettings)) {
 		candidate, err := a.settingValue(next, field)
 		if err != nil {
-			a.settingErrors[field] = err.Error()
+			errs[field] = err.Error()
 			delete(a.pendingSettings, field)
 			continue
 		}
-		delete(a.settingErrors, field)
+		delete(errs, field)
 		valid = append(valid, field)
 		next = candidate
 	}
+	a.settingErrors.Set(errs)
 	if (!reflect.DeepEqual(next, a.settings) || a.settingsNeedWrite) && a.store != nil {
 		if err := a.store.SaveSettings(next); err != nil {
-			a.settingsSaveError = err.Error()
-			a.refreshViews()
+			a.settingsSaveError.Set(err.Error())
 			return false
 		}
 	}
 	for _, field := range valid {
 		delete(a.pendingSettings, field)
 	}
-	a.settingsSaveError = ""
+	a.settingsSaveError.Set("")
 	a.settingsNeedWrite = false
 	restart := engineSettingsChanged(a.settings, next)
-	if !slices.Equal(a.settings.EnabledDrives(), next.EnabledDrives()) && a.page != "saved" {
-		if a.loading {
+	if !slices.Equal(a.settings.EnabledDrives(), next.EnabledDrives()) && a.page.Peek() != pageSaved {
+		if a.loading.Peek() {
 			a.stopSearch()
 		}
-		a.searchFilters.drive = "全部网盘"
-		a.selected = -1
+		f := a.searchFilters.Peek()
+		f.drive = filterAll
+		a.searchFilters.Set(f)
+		a.selectedSearch.Set("")
 		a.cancelLinkCheck()
 	}
 	a.settings = next
+	a.settingsSig.Set(next.Clone())
+	a.draftSig.Set(a.draft.Clone())
 	if restart && a.engine != nil {
-		a.engineRestartPending = true
-		a.online = false
+		a.engineRestartPending.Set(true)
+		a.online.Set(false)
 		a.scheduleEngineApply()
 	}
-	a.refreshViews()
 	return true
 }
 
@@ -184,7 +200,7 @@ func (a *app) stopEngineApply() {
 
 func (a *app) scheduleEngineApply() {
 	a.stopEngineApply()
-	if a.closed || !a.engineRestartPending || a.engine == nil || a.starting || a.engineUpdating {
+	if a.closed || !a.engineRestartPending.Peek() || a.engine == nil || a.starting.Peek() || a.engineUpdating.Peek() {
 		return
 	}
 	if a.window == nil && a.dispatch == nil {
@@ -192,26 +208,51 @@ func (a *app) scheduleEngineApply() {
 	}
 	version := a.engineApplyVersion
 	a.engineApplyTimer = time.AfterFunc(engineApplyDelay, func() {
-		a.update(func() {
-			if version == a.engineApplyVersion && a.engineRestartPending {
+		a.post(func() {
+			if version == a.engineApplyVersion && a.engineRestartPending.Peek() {
 				a.startEngine(true)
 			}
 		})
 	})
 }
 
-func (a *app) settingsErrorView(c *ui.Context) {
-	if a.settingsSaveError == "" {
-		return
-	}
-	ui.Row(c).FillWidth().Gap(10).AlignItems(ui.Center).Children(func() {
-		ui.Text(c, a.tr("设置保存失败：%s", a.settingsSaveError)).TextColor(c.Theme().Danger).Wrap().Grow(1).Role(ui.RoleAlert)
-		button(c, a.tr("Retry")).OnClick(func() { a.flushSettings() })
+func (a *app) settingsErrorBanner() {
+	ui.Show(func() bool { return a.settingsSaveError.Get() != "" }, func() {
+		ui.Row().Style(
+			s.Width(s.Fill),
+			s.Padding(10, 14),
+			s.Gap(10),
+			s.Radius(10),
+			s.Background(dangerBg),
+			s.BorderWidth(1),
+			s.BorderColor(s.Palette.Danger.Alpha(0.25)),
+			s.Align(s.Center),
+		).Children(func() {
+			ui.Icon(alertIcon).Style(s.Width(16), s.Height(16), s.TextColor(s.Palette.Danger), s.NoShrink(true))
+			ui.Text(func() string {
+				return a.translateFor(a.lang.Get(), "设置保存失败：%s", a.settingsSaveError.Get())
+			}).Role(ui.RoleAlert).Style(s.FontSize(12.5), s.TextColor(s.Palette.Danger), s.Grow(1), s.MinWidth(0))
+			actionBtn(a.t("Retry"), false).Style(s.Height(28)).OnClick(func() { a.flushSettings() })
+		})
 	})
 }
 
-func (a *app) settingError(c *ui.Context, input ui.Element, field string) {
-	if key := a.settingErrors[field]; key != "" {
-		input.Invalid(true).ErrorMessage(ui.Text(c, a.tr(key)).FontSize(12).TextColor(c.Theme().Danger).Wrap().Role(ui.RoleAlert))
-	}
+func (a *app) bindFieldError(input ui.Element, field string) {
+	input.Invalid(func() bool { return a.settingErrors.Get()[field] != "" })
+	msgEl := ui.Text(func() string {
+		if key := a.settingErrors.Get()[field]; key != "" {
+			return a.translateFor(a.lang.Get(), key)
+		}
+		return ""
+	}).Role(ui.RoleAlert).Style(
+		s.FontSize(12),
+		s.TextColor(s.Palette.Danger),
+		s.Dynamic(func() s.Attr {
+			if a.settingErrors.Get()[field] == "" {
+				return s.Of(s.Height(0), s.Overflow(s.Clip))
+			}
+			return s.Attr{}
+		}),
+	)
+	input.ErrorMessage(msgEl)
 }

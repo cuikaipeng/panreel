@@ -103,7 +103,41 @@ func (m *Manager) Start(ctx context.Context, s model.Settings) error {
 			bridge.Close()
 		}
 	}()
-	values := map[string]string{"PORT": strconv.Itoa(port), "PANREEL_TOKEN": token, "PANREEL_MANAGED": "1", "GIN_MODE": "release", "AUTH_ENABLED": "false", "ENABLED_PLUGINS": strings.Join(s.Plugins, ","), "CHANNELS": strings.Join(s.Channels, ","), "CACHE_PATH": filepath.Join(m.DataDir, "cache"), "CACHE_MAX_SIZE": strconv.Itoa(s.CacheMB), "CACHE_TTL": "60", "CACHE_ENABLED": "true", "ASYNC_PLUGIN_ENABLED": "true", "ASYNC_RESPONSE_TIMEOUT": "6", "PLUGIN_TIMEOUT": "15", "ASYNC_MAX_BACKGROUND_WORKERS": "16", "ASYNC_MAX_BACKGROUND_TASKS": "200", "ASYNC_LOG_ENABLED": "false", "PLUGIN_SEARCH_DETAIL_LOG": "false", "CONCURRENCY": strconv.Itoa(s.Concurrency), "OUTBOUND_MAX_CONCURRENCY": strconv.Itoa(s.Concurrency), "HTTP_MAX_CONNS": "100", "HTTP_WRITE_TIMEOUT": "180", "INSECURE_SKIP_TLS_VERIFY": "false"}
+	outboundConcurrency := min(192, max(96, s.Concurrency*2))
+	bgWorkers := min(128, max(48, s.Concurrency))
+	values := map[string]string{
+		"PORT":                               strconv.Itoa(port),
+		"PANREEL_TOKEN":                      token,
+		"PANREEL_MANAGED":                    "1",
+		"GIN_MODE":                           "release",
+		"AUTH_ENABLED":                       "false",
+		"ENABLED_PLUGINS":                    strings.Join(s.Plugins, ","),
+		"CHANNELS":                           strings.Join(s.Channels, ","),
+		"CACHE_PATH":                         filepath.Join(m.DataDir, "cache"),
+		"CACHE_MAX_SIZE":                     strconv.Itoa(s.CacheMB),
+		"CACHE_TTL":                          "60",
+		"CACHE_ENABLED":                      "true",
+		"ASYNC_PLUGIN_ENABLED":               "true",
+		"ASYNC_RESPONSE_TIMEOUT":             "2",
+		"PLUGIN_TIMEOUT":                     "8",
+		"PLUGIN_BATCH_TIMEOUT_SECONDS":       "4",
+		"PLUGIN_SJF_ENABLED":                 "true",
+		"PLUGIN_BACKFILL_ENABLED":            "true",
+		"TG_CHANNEL_TIMEOUT_SECONDS":         "3",
+		"TG_CHANNEL_REQUEST_TIMEOUT_SECONDS": "4",
+		"TG_BACKFILL_ENABLED":                "true",
+		"ASYNC_MAX_BACKGROUND_WORKERS":       strconv.Itoa(bgWorkers),
+		"ASYNC_MAX_BACKGROUND_TASKS":         "400",
+		"ASYNC_LOG_ENABLED":                  "false",
+		"PLUGIN_SEARCH_DETAIL_LOG":           "false",
+		"CONCURRENCY":                        strconv.Itoa(s.Concurrency),
+		"OUTBOUND_MAX_CONCURRENCY":           strconv.Itoa(outboundConcurrency),
+		"HTTP_MAX_CONNS":                     "300",
+		"UPSTREAM_MAX_IDLE_CONNS_PER_HOST":   "128",
+		"UPSTREAM_IDLE_CONN_TIMEOUT_SECONDS": "600",
+		"HTTP_WRITE_TIMEOUT":                 "180",
+		"INSECURE_SKIP_TLS_VERIFY":           "false",
+	}
 	for k, v := range s.PluginEnv {
 		if v != "" {
 			values[k] = v
@@ -173,7 +207,7 @@ func (m *Manager) Start(ctx context.Context, s model.Settings) error {
 	client := search.NewClient(fmt.Sprintf("http://127.0.0.1:%d", port), token)
 	ready, cancel := context.WithTimeout(ctx, 25*time.Second)
 	defer cancel()
-	ticker := time.NewTicker(150 * time.Millisecond)
+	ticker := time.NewTicker(40 * time.Millisecond)
 	defer ticker.Stop()
 	for {
 		if h, healthErr := client.Health(ready); healthErr == nil {

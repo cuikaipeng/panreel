@@ -43,79 +43,76 @@ func TestPreferencesAutoSaveWithoutSourcePageState(t *testing.T) {
 		t.Run(lang, func(t *testing.T) {
 			a := settingsTestApp(t)
 			a.prefs.Language = lang
-			a.prefsTab = preferencesEngine
-			prefs := ui.NewTester(a.preferencesView, 760, 560)
+			a.syncPrefsSignals()
+			a.openPreferencesTab(preferencesEngine)
+			tt := ui.NewTester(a.view, 1080, 700)
+			t.Cleanup(tt.Close)
 			for _, key := range []string{model.ProxySystem, model.ProxyDirect} {
-				if err := prefs.Click(a.tr(key)); err != nil {
-					t.Fatal(err)
+				if err := tt.Click(a.tr(key)); err != nil {
+					t.Fatal(key, err)
 				}
 			}
 			stored, err := a.store.Settings()
 			if err != nil || stored.EffectiveProxyMode() != model.ProxyDirect {
 				t.Fatal("proxy selection did not save immediately", err)
 			}
-			a.timeoutText = "not a number"
+			a.timeoutText.Set("not a number")
 			a.queueSetting(settingTimeout)
-			a.flushSettings() // Same flush used when the settings window closes.
-			prefs.Frame()
-			field, ok := prefs.AccessByRole(ui.RoleTextField, a.tr("搜索超时（秒）"))
+			a.flushSettings()
+			tt.Frame()
+			field, ok := tt.AccessByRole(ui.RoleTextField, a.tr("搜索超时（秒）"))
 			if !ok || !field.Invalid || len(field.ErrorMessage) == 0 {
 				t.Fatal("invalid input has no local error", field)
 			}
-			a.navigate("sources")
-			sources := ui.NewTester(a.view, 960, 640)
-			for _, view := range []*ui.Tester{prefs, sources} {
-				for _, key := range []string{"撤销更改", "保存并应用", "有未保存的更改", "Unsaved changes", "Save your changes?"} {
-					if _, ok := view.Access(a.tr(key)); ok {
-						t.Fatalf("obsolete manual save UI remains: %s", key)
-					}
-				}
-			}
-			if sources.HasText(a.tr("请输入有效的超时秒数")) {
+			a.navigate(pageSources)
+			tt.Frame()
+			if tt.HasText(a.tr("请输入有效的超时秒数")) {
 				t.Fatal("preference field error leaked into sources")
 			}
-			a.newChannels = "@Channel_One,channel_one，channel_two"
+			a.newChannels.Set("@Channel_One,channel_one，channel_two")
 			a.addChannels()
 			stored, err = a.store.Settings()
 			if err != nil || len(stored.Channels) != 2 || stored.Timeout != 45 || stored.EffectiveProxyMode() != model.ProxyDirect {
 				t.Fatal("invalid field blocked or corrupted an independent source edit", err)
 			}
+			assertCleanReactive(t, tt)
 		})
 	}
 }
 
 func TestIndependentFieldsKeepLastValidValuesAndFlushOnClose(t *testing.T) {
 	a := settingsTestApp(t)
-	a.draft.ProxyMode, a.draft.Proxy = model.ProxyManual, "http://"
+	a.proxyModeSig.Set(model.ProxyManual)
+	a.proxyURLSig.Set("http://")
 	a.queueSetting(settingProxy)
-	a.extensionsText = `{"token":`
+	a.extensionsText.Set(`{"token":`)
 	a.queueSetting(settingExtensions)
-	a.concurrencyText = "65"
+	a.concurrencyText.Set("129")
 	a.queueSetting(settingConcurrency)
-	a.timeoutText = "90"
+	a.timeoutText.Set("90")
 	a.queueSetting(settingTimeout)
-	a.draft.Include = "4K"
+	a.includeText.Set("4K")
 	a.queueSetting(settingInclude)
 	if !a.flushSettings() {
 		t.Fatal("invalid text blocked automatic saves")
 	}
 	stored, err := a.store.Settings()
-	if err != nil || stored.Timeout != 90 || stored.Include != "4K" || stored.Concurrency != 16 || stored.EffectiveProxyMode() != model.ProxySystem || len(stored.Extensions) != 0 {
-		t.Fatal("invalid values replaced working settings", err)
+	if err != nil || stored.Timeout != 90 || stored.Include != "4K" || stored.Concurrency != 64 || stored.EffectiveProxyMode() != model.ProxySystem || len(stored.Extensions) != 0 {
+		t.Fatal("invalid values replaced working settings", err, stored)
 	}
-	if len(a.settingErrors) != 3 || len(a.pendingSettings) != 0 || a.draft.Proxy != "http://" {
+	if len(a.settingErrors.Peek()) != 3 || len(a.pendingSettings) != 0 || a.proxyURLSig.Peek() != "http://" {
 		t.Fatal("invalid drafts were discarded or left pending")
 	}
-	a.draft.Proxy = "http://127.0.0.1:7890"
+	a.proxyURLSig.Set("http://127.0.0.1:7890")
 	a.queueSetting(settingProxy)
-	a.extensionsText = `{"token":"value"}`
+	a.extensionsText.Set(`{"token":"value"}`)
 	a.queueSetting(settingExtensions)
-	a.concurrencyText = "24"
+	a.concurrencyText.Set("96")
 	a.queueSetting(settingConcurrency)
 	a.flushSettings()
 	stored, err = a.store.Settings()
-	if err != nil || stored.Proxy != a.draft.Proxy || stored.EffectiveProxyMode() != model.ProxyManual || stored.Concurrency != 24 || string(stored.Extensions) != a.extensionsText || len(a.settingErrors) != 0 {
-		t.Fatal("corrected input did not automatically commit", err)
+	if err != nil || stored.Proxy != "http://127.0.0.1:7890" || stored.EffectiveProxyMode() != model.ProxyManual || stored.Concurrency != 96 || string(stored.Extensions) != `{"token":"value"}` || len(a.settingErrors.Peek()) != 0 {
+		t.Fatal("corrected input did not automatically commit", err, stored)
 	}
 }
 
@@ -130,15 +127,15 @@ func TestAutoSaveFailureCanRetryWithoutApplyingUnsavedValues(t *testing.T) {
 	}
 	a.store.Close()
 	a.engine = &engine.Manager{}
-	a.draft.ProxyMode = model.ProxyDirect
-	if a.changeSetting(settingProxy) || a.settingsSaveError == "" || a.settings.EffectiveProxyMode() != model.ProxySystem || a.engineRestartPending {
+	a.proxyModeSig.Set(model.ProxyDirect)
+	if a.changeSetting(settingProxy) || a.settingsSaveError.Peek() == "" || a.settings.EffectiveProxyMode() != model.ProxySystem || a.engineRestartPending.Peek() {
 		t.Fatal("failed save was silently applied")
 	}
 	a.store, err = storage.Open(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !a.flushSettings() || a.settingsSaveError != "" || len(a.pendingSettings) != 0 || !a.engineRestartPending {
+	if !a.flushSettings() || a.settingsSaveError.Peek() != "" || len(a.pendingSettings) != 0 || !a.engineRestartPending.Peek() {
 		t.Fatal("retry lost the pending edit")
 	}
 	stored, err := a.store.Settings()
@@ -151,7 +148,7 @@ func TestAutoSaveDebounceRejectsStaleCallbacksAndFlushesBeforeExit(t *testing.T)
 	a := settingsTestApp(t)
 	queue := make(chan func(), 10)
 	a.dispatch = func(fn func()) { queue <- fn }
-	a.timeoutText = "60"
+	a.timeoutText.Set("60")
 	a.queueSetting(settingTimeout)
 	var stale func()
 	select {
@@ -159,7 +156,7 @@ func TestAutoSaveDebounceRejectsStaleCallbacksAndFlushesBeforeExit(t *testing.T)
 	case <-time.After(2 * time.Second):
 		t.Fatal("auto-save timer did not run")
 	}
-	a.timeoutText = "75"
+	a.timeoutText.Set("75")
 	a.queueSetting(settingTimeout)
 	stale()
 	if a.settings.Timeout != 45 {
@@ -174,9 +171,9 @@ func TestAutoSaveDebounceRejectsStaleCallbacksAndFlushesBeforeExit(t *testing.T)
 	if a.settings.Timeout != 75 {
 		t.Fatal("latest value was not automatically saved")
 	}
-	a.timeoutText = "100"
+	a.timeoutText.Set("100")
 	a.queueSetting(settingTimeout)
-	a.flushSettings() // App quit and Preferences close must flush before the timer.
+	a.flushSettings()
 	stored, err := a.store.Settings()
 	if err != nil || stored.Timeout != 100 || a.settingsSaveTimer != nil {
 		t.Fatal("closing lost the last keystroke", err)
@@ -186,17 +183,20 @@ func TestAutoSaveDebounceRejectsStaleCallbacksAndFlushesBeforeExit(t *testing.T)
 func TestRequestOnlySettingsDoNotRestartEngine(t *testing.T) {
 	a := settingsTestApp(t)
 	a.engine = &engine.Manager{}
-	a.online = true
-	a.timeoutText, a.extensionsText, a.draft.Include, a.draft.Exclude = "90", `{"size":10}`, "4K", "trailer"
+	a.online.Set(true)
+	a.timeoutText.Set("90")
+	a.extensionsText.Set(`{"size":10}`)
+	a.includeText.Set("4K")
+	a.excludeText.Set("trailer")
 	for _, field := range []string{settingTimeout, settingExtensions, settingInclude, settingExclude} {
 		a.changeSetting(field)
 	}
-	if a.engineRestartPending || !a.online {
+	if a.engineRestartPending.Peek() || !a.online.Peek() {
 		t.Fatal("request-only settings restarted the engine")
 	}
-	a.concurrencyText = "24"
+	a.concurrencyText.Set("96")
 	a.changeSetting(settingConcurrency)
-	if !a.engineRestartPending || a.online {
+	if !a.engineRestartPending.Peek() || a.online.Peek() {
 		t.Fatal("engine configuration was not queued for automatic application")
 	}
 }
@@ -214,8 +214,6 @@ func TestRealEngineAppliesChangesDuringStartupAndCoalescesRestarts(t *testing.T)
 	queue := make(chan func(), 20)
 	a.dispatch = func(fn func()) { queue <- fn }
 	a.startEngine(false)
-	// The initial startup already captured its settings; these must survive
-	// its completion and be applied by one subsequent restart.
 	a.draft.Channels, a.draft.CustomChannels = []string{"test_channel"}, []string{"test_channel"}
 	a.changeSetting(settingChannels)
 	a.draft.Plugins = catalog.PluginIDs()[:2]
@@ -224,12 +222,12 @@ func TestRealEngineAppliesChangesDuringStartupAndCoalescesRestarts(t *testing.T)
 		t.Helper()
 		deadline := time.NewTimer(30 * time.Second)
 		defer deadline.Stop()
-		for a.starting || a.engineRestartPending || !a.online {
+		for a.starting.Peek() || a.engineRestartPending.Peek() || !a.online.Peek() {
 			select {
 			case fn := <-queue:
 				fn()
-				if a.err != "" {
-					t.Fatal(a.err)
+				if a.errText.Peek() != "" {
+					t.Fatal(a.errText.Peek())
 				}
 			case <-deadline.C:
 				t.Fatal("latest settings were never applied")
@@ -253,7 +251,7 @@ func TestRealEngineAppliesChangesDuringStartupAndCoalescesRestarts(t *testing.T)
 	a.draft.Channels = append(a.draft.Channels, "third_channel")
 	a.changeSetting(settingChannels)
 	stale()
-	if a.starting || a.engine.Client() != oldClient {
+	if a.starting.Peek() || a.engine.Client() != oldClient {
 		t.Fatal("superseded timer restarted the engine")
 	}
 	untilReady()

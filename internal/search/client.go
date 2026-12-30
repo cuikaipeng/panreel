@@ -20,7 +20,19 @@ type Client struct {
 }
 
 func NewClient(base, token string) *Client {
-	return &Client{Base: base, Token: token, HTTP: &http.Client{Transport: &http.Transport{Proxy: nil}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
+	return &Client{
+		Base:  base,
+		Token: token,
+		HTTP: &http.Client{
+			Transport: &http.Transport{
+				Proxy:               nil,
+				MaxIdleConns:        64,
+				MaxIdleConnsPerHost: 64,
+				IdleConnTimeout:     90 * time.Second,
+			},
+			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+		},
+	}
 }
 func (c *Client) call(ctx context.Context, path string, body any) ([]byte, error) {
 	var r io.Reader
@@ -144,7 +156,7 @@ func (c *Client) Check(ctx context.Context, item model.Item) (model.Check, error
 	if err != nil {
 		return model.Check{}, err
 	}
-	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
 	data, err := c.call(ctx, "/api/check/links", map[string]any{"items": []any{map[string]string{"disk_type": item.Drive, "url": link, "password": item.Password}}})
 	if err != nil {

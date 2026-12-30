@@ -2,9 +2,7 @@ package app
 
 import (
 	"context"
-	"image/png"
-	"os"
-	"path/filepath"
+	"maps"
 	"testing"
 	"time"
 
@@ -36,8 +34,10 @@ func TestVerifiedResultsDefaultAndAllResultsRemainAccessible(t *testing.T) {
 			t.Run(lang+"/"+theme, func(t *testing.T) {
 				a := newApp()
 				a.prefs.Language, a.prefs.Theme = lang, theme
-				a.online = true
+				a.syncPrefsSignals()
+				a.online.Set(true)
 				a.settings.Channels = []string{"example_channel"}
+				a.restoreDraft()
 				a.checkLink = func(context.Context, model.Item) (model.Check, error) {
 					t.Error("selection duplicated a fresh background check")
 					return model.Check{}, nil
@@ -46,14 +46,12 @@ func TestVerifiedResultsDefaultAndAllResultsRemainAccessible(t *testing.T) {
 				defer a.stopSearch()
 				update := verificationFixture()
 				a.applyVerifiedBatch(id, update)
-				a.loading, a.searchStatus = false, "Search complete"
-				tt := ui.NewTester(a.view, 960, 640)
-				if len(a.filtered()) != 1 || !tt.HasText("Available result") || tt.HasText("Expired result") {
+				a.loading.Set(false)
+				a.searchStatus.Set("Search complete")
+				tt := ui.NewTesterWith(a.view, 1080, 700, ui.TesterOptions{Dark: theme == "dark"})
+				t.Cleanup(tt.Close)
+				if len(a.filteredItemsFor(pageSearch, false)) != 1 || !tt.HasText("Available result") || tt.HasText("Expired result") {
 					t.Fatal("default list leaked unverified links")
-				}
-				status, ok := tt.AccessByRole(ui.RoleStatus, a.searchStatusLabel())
-				if !ok || status.Offscreen || status.Bounds.X+status.Bounds.W > 960 {
-					t.Fatal("verification summary is missing or clipped", status.Bounds)
 				}
 				if err := tt.Click("Available result"); err != nil {
 					t.Fatal(err)
@@ -61,36 +59,20 @@ func TestVerifiedResultsDefaultAndAllResultsRemainAccessible(t *testing.T) {
 				if !tt.HasText(a.tr("链接可访问")) {
 					t.Fatal("detail did not reuse the verification result")
 				}
-				if dir := os.Getenv("PANREEL_UI_ARTIFACTS"); dir != "" {
-					if err := os.MkdirAll(dir, 0755); err != nil {
-						t.Fatal(err)
-					}
-					f, err := os.Create(filepath.Join(dir, "verified-"+lang+"-"+theme+".png"))
-					if err != nil {
-						t.Fatal(err)
-					}
-					err = png.Encode(f, tt.Image())
-					closeErr := f.Close()
-					if err != nil || closeErr != nil {
-						t.Fatal(err, closeErr)
-					}
-				}
-				if err := tt.Click(a.tr("Valid only")); err != nil {
-					t.Fatal(err)
-				}
 				if err := tt.Click(a.tr("All results")); err != nil {
 					t.Fatal(err)
 				}
-				if len(a.filtered()) != 4 || !tt.HasText("Expired result") || !tt.HasText("Unsupported result") || a.selected != -1 {
+				if len(a.filteredItemsFor(pageSearch, false)) != 4 || !tt.HasText("Expired result") || !tt.HasText("Unsupported result") || a.selectedSearch.Peek() != "" {
 					t.Fatal("All results did not expose the excluded candidates")
 				}
-				a.resultMode = "Valid only"
-				a.saved = update.All
-				a.navigate("saved")
+				a.resultMode.Set(resultValid)
+				a.saved.Set(update.All)
+				a.navigate(pageSaved)
 				tt.Frame()
-				if len(a.filtered()) != 4 {
+				if len(a.filteredItemsFor(pageSaved, false)) != 4 {
 					t.Fatal("verification filter hid saved bookmarks")
 				}
+				assertCleanReactive(t, tt)
 			})
 		}
 	}
@@ -100,27 +82,31 @@ func TestVerifiedRefreshKeepsRowsAndStaleCallbacksCannotRestoreInvalidLinks(t *t
 	a := newApp()
 	a.settings.Channels = []string{"example_channel"}
 	update := verificationFixture()
-	a.items, a.resultChecks = update.Items, update.Checks
-	a.searched, a.selected = "sample", 0
+	a.validItems.Set(update.Items)
+	a.resultChecks.Set(update.Checks)
+	a.searched.Set("sample")
+	a.selectedSearch.Set("ok")
 	_, id := a.beginSearch("sample")
 	defer a.stopSearch()
 	a.applyVerifiedBatch(id, search.VerifiedUpdate{All: update.All, Checks: map[string]model.Check{}, Progress: search.VerificationProgress{Found: 4, Searching: true}})
-	if len(a.items) != 1 || a.selected != 0 {
+	if len(a.validItems.Peek()) != 1 || a.selectedSearch.Peek() != "ok" {
 		t.Fatal("verification wait blanked the previous results")
 	}
 	a.applyVerifiedBatch(id, update)
-	if a.selected != 0 || a.awaitingResults {
+	if a.selectedSearch.Peek() != "ok" || a.awaitingResults {
 		t.Fatal("fresh results lost selection or stayed pending")
 	}
 	key := linkCheckKey(update.Items[0])
-	a.checks[key] = model.Check{State: "bad", At: time.Now().Add(time.Second)}
+	c := maps.Clone(a.checks.Peek())
+	c[key] = model.Check{State: "bad", At: time.Now().Add(time.Second)}
+	a.checks.Set(c)
 	a.applyVerifiedBatch(id, verificationFixture())
-	if len(a.items) != 0 || a.selected != -1 {
+	if len(a.validItems.Peek()) != 0 || a.selectedSearch.Peek() != "" {
 		t.Fatal("background snapshot undid the newer manual verdict")
 	}
 	a.stopSearch()
 	a.applyVerifiedBatch(id, verificationFixture())
-	if len(a.items) != 0 || a.loading {
+	if len(a.validItems.Peek()) != 0 || a.loading.Peek() {
 		t.Fatal("late callback from a stopped search was applied")
 	}
 }

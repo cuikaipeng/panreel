@@ -186,7 +186,7 @@ func prepare(targets string) error {
 		if parts[0] == "windows" {
 			name += ".exe"
 		}
-		env := append(os.Environ(), "GOTOOLCHAIN=go1.27.4", "CGO_ENABLED=0", "GOOS="+parts[0], "GOARCH="+parts[1], "GOCACHE="+filepath.Join(cache, "go-build"), "GOMODCACHE="+filepath.Join(cache, "go-mod"))
+		env := append(os.Environ(), "GOTOOLCHAIN=go1.27.5", "CGO_ENABLED=0", "GOOS="+parts[0], "GOARCH="+parts[1], "GOCACHE="+filepath.Join(cache, "go-build"), "GOMODCACHE="+filepath.Join(cache, "go-mod"))
 		fmt.Printf("Building bundled PanSou for %s (%d plugins, user-configured channels)…\n", target, len(c.Plugins))
 		// Keep security fixes reproducible without rewriting upstream go.mod.
 		// New upstream dependencies require an explicit manifest/license review.

@@ -71,7 +71,7 @@ func Normalize(data []byte) ([]model.Item, error) {
 	items := []model.Item{}
 	index := map[string]int{}
 	add := func(l rawLink, drive string) {
-		if !slices.ContainsFunc(catalog.Drives, func(d catalog.Drive) bool { return d.ID == drive }) {
+		if !catalog.HasDrive(drive) {
 			drive = "others"
 		}
 		link, id, password, err := NormalizeLink(l.URL, drive)

@@ -58,6 +58,9 @@ func startBridge(resolve func(*http.Request) (*url.URL, error)) (*Bridge, error)
 		cancel: cancel, conns: make(map[net.Conn]struct{})}
 	b.transport = http.DefaultTransport.(*http.Transport).Clone()
 	b.transport.Proxy = resolve
+	b.transport.MaxIdleConns = 256
+	b.transport.MaxIdleConnsPerHost = 64
+	b.transport.IdleConnTimeout = 120 * time.Second
 	b.transport.ResponseHeaderTimeout = 30 * time.Second
 	b.forward = &httputil.ReverseProxy{
 		Rewrite: func(r *httputil.ProxyRequest) {
@@ -171,8 +174,10 @@ func (b *Bridge) tunnel(w http.ResponseWriter, r *http.Request) {
 	<-finished
 }
 
+var tunnelDialer = &net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}
+
 func dialTunnel(ctx context.Context, target string, p *url.URL) (net.Conn, error) {
-	dialer := &net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}
+	dialer := tunnelDialer
 	if p == nil {
 		return dialer.DialContext(ctx, "tcp", target)
 	}

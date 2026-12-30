@@ -3,6 +3,7 @@ package catalog
 import (
 	_ "embed"
 	"encoding/json"
+	"slices"
 	"sync/atomic"
 )
 
@@ -37,9 +38,13 @@ func Current() Catalog {
 
 // Catalogs are immutable once published, including their nested slices.
 func SetCurrent(c Catalog) {
-	b, _ := json.Marshal(c)
-	var copy Catalog
-	_ = json.Unmarshal(b, &copy)
+	copy := Catalog{
+		Revision: c.Revision,
+		Plugins:  make([]Plugin, len(c.Plugins)),
+	}
+	for i, p := range c.Plugins {
+		copy.Plugins[i] = Plugin{ID: p.ID, Env: slices.Clone(p.Env)}
+	}
 	active.Store(&copy)
 }
 
@@ -75,11 +80,22 @@ func DriveIDs() []string {
 	return ids
 }
 
-func DriveName(id string) string {
+var driveNames = func() map[string]string {
+	m := make(map[string]string, len(Drives))
 	for _, d := range Drives {
-		if d.ID == id {
-			return d.Name
-		}
+		m[d.ID] = d.Name
+	}
+	return m
+}()
+
+func HasDrive(id string) bool {
+	_, ok := driveNames[id]
+	return ok
+}
+
+func DriveName(id string) string {
+	if name, ok := driveNames[id]; ok {
+		return name
 	}
 	return id
 }

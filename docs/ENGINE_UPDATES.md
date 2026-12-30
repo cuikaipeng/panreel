@@ -19,7 +19,7 @@ PanReel 与 PanSou 使用两个独立更新通道。应用更新仍使用 MyGo�
 - 构建任务不持有签名私钥；固定 Go 工具链为 macOS arm64、macOS amd64、Windows amd64 编译，应用可重复桌面补丁，生成实际注册插件目录并收集许可证。
 - 启动真实引擎检查桌面协议、临时令牌、空频道行为和退出回收。补丁不适用或测试失败会停止发布，保留现有通道。
 - 发布前执行 `go run ./cmd/licenses -check`。新依赖、许可证或署名文件变化会停止自动发布；维护者核对上游条款后，在本地运行 `go run ./cmd/licenses` 并提交已审核的变更，再重跑工作流。相同依赖和许可声明下的引擎更新仍可自动发布。
-- 引擎使用 `buildtools/pansou.mod` / `pansou.sum` 固定已审核的依赖和 Go 1.27.4 工具链。上游新增依赖时需更新清单并重新审核；发布前的 `govulncheck` 检测到可达的已知漏洞也会停止发布，见[构建说明](../buildtools/README.md)。
+- 引擎使用 `buildtools/pansou.mod` / `pansou.sum` 固定已审核的依赖和 Go 1.27.5 工具链。上游新增依赖时需更新清单并重新审核；发布前的 `govulncheck` 检测到可达的已知漏洞也会停止发布，见[构建说明](../buildtools/README.md)。
 - 独立 publish 作业只校验归档并签名，不执行上游程序；先上传内容寻址的归档，再替换签名清单。
 
 本地构建命令（已准备全部平台引擎时）：

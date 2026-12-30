@@ -8,19 +8,15 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
-// Adapted from Kivrix (MIT); see resources/licenses/kivrix.txt.
-
-// MyGo uses the release feed and public key embedded by the packager. Like
-// Kero, we prepare a signed update in place, then let the user restart into it.
 type appUpdate struct {
 	version string
 	prepare func(context.Context, func(int64, int64)) error
 }
 
-// Native boundaries are replaceable so flow tests never update the test runner.
 var (
 	findAppUpdate = func(ctx context.Context) (*appUpdate, error) {
 		up, err := mygo.Updater.Check(ctx)
@@ -44,82 +40,73 @@ func (a *app) beginUpdateCheck(manual bool) {
 	if a.closed {
 		return
 	}
-	a.updateNotice = a.updateNotice || manual
-	if a.updateChecking || a.updateDownloading || a.updateReady {
-		a.refreshUpdateViews()
+	if manual {
+		a.updateNotice.Set(true)
+	}
+	if a.updateChecking.Peek() || a.updateDownloading.Peek() || a.updateReady.Peek() {
 		return
 	}
-	a.updateChecking = true
-	a.updateStatus = msg("Checking…")
-	a.updateErr = ""
+	a.updateChecking.Set(true)
+	a.updateStatus.Set(msg("Checking…"))
+	a.updateErr.Set("")
 	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
 	a.updateCancel = cancel
 	go func() {
 		defer cancel()
 		up, err := findAppUpdate(ctx)
-		a.update(func() {
+		a.post(func() {
 			if a.closed {
 				return
 			}
-			a.updateChecking, a.updateCancel = false, nil
-			if errors.Is(err, mygo.ErrUpdatesDisabled) {
-				a.updateStatus = msg("This installation cannot update itself. Use an installed release in a writable location.")
-			} else if errors.Is(err, context.DeadlineExceeded) {
-				a.updateErr = err.Error()
-				a.updateStatus = msg("The update server could not be reached. Check your network and try again.")
-			} else if err != nil && strings.Contains(err.Error(), "404") {
-				a.updateStatus = msg("No published updates yet")
-			} else if err != nil {
-				a.updateErr = err.Error()
-				a.updateStatus = msg("Update check failed: %s", err)
-			} else {
-				a.availableUpdate = up
+			a.updateChecking.Set(false)
+			a.updateCancel = nil
+			switch {
+			case errors.Is(err, mygo.ErrUpdatesDisabled):
+				a.updateStatus.Set(msg("This installation cannot update itself. Use an installed release in a writable location."))
+			case errors.Is(err, context.DeadlineExceeded):
+				a.updateErr.Set(err.Error())
+				a.updateStatus.Set(msg("The update server could not be reached. Check your network and try again."))
+			case err != nil && strings.Contains(err.Error(), "404"):
+				a.updateStatus.Set(msg("No published updates yet"))
+			case err != nil:
+				a.updateErr.Set(err.Error())
+				a.updateStatus.Set(msg("Update check failed: %s", err))
+			default:
+				a.availableUpdate.Set(up)
 				if up == nil {
-					a.updateStatus = msg("Up to date")
+					a.updateStatus.Set(msg("Up to date"))
 				} else {
-					a.updateStatus = msg("Version %s is available", up.version)
+					a.updateStatus.Set(msg("Version %s is available", up.version))
 				}
 			}
-			a.refreshUpdateViews()
 		})
 	}()
-	a.refreshUpdateViews()
-}
-
-// Both windows show the same state. Window.Update invalidates only the main
-// window, so the separate Settings window also needs to be redrawn.
-func (a *app) refreshUpdateViews() {
-	if a.window != nil {
-		a.window.Invalidate()
-	}
-	if a.settingsWin != nil {
-		a.settingsWin.Invalidate()
-	}
 }
 
 func (a *app) downloadUpdate() {
-	if a.closed || a.updateChecking || a.updateDownloading || a.updateReady || a.availableUpdate == nil {
+	up := a.availableUpdate.Peek()
+	if a.closed || a.updateChecking.Peek() || a.updateDownloading.Peek() || a.updateReady.Peek() || up == nil {
 		return
 	}
-	a.updateDownloading, a.updateNotice = true, true
-	a.updateErr = ""
-	a.updateBytes, a.updateTotal = 0, 0
-	a.updateStatus = msg("Downloading and preparing update…")
-	up := a.availableUpdate
+	a.updateDownloading.Set(true)
+	a.updateNotice.Set(true)
+	a.updateErr.Set("")
+	a.updateBytes.Set(0)
+	a.updateTotal.Set(0)
+	a.updateStatus.Set(msg("Downloading and preparing update…"))
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 	a.updateCancel = cancel
-	// At most one progress callback is queued, even while the UI is busy.
 	var downloaded, total atomic.Int64
 	var queued atomic.Bool
 	progress := func(n, size int64) {
 		downloaded.Store(n)
 		total.Store(size)
 		if queued.CompareAndSwap(false, true) {
-			a.update(func() {
+			a.post(func() {
 				queued.Store(false)
-				if !a.closed && a.updateDownloading {
-					a.updateBytes, a.updateTotal = downloaded.Load(), total.Load()
-					a.refreshUpdateViews()
+				if !a.closed && a.updateDownloading.Peek() {
+					a.updateBytes.Set(downloaded.Load())
+					a.updateTotal.Set(total.Load())
 				}
 			})
 		}
@@ -127,26 +114,25 @@ func (a *app) downloadUpdate() {
 	go func() {
 		defer cancel()
 		err := up.prepare(ctx, progress)
-		a.update(func() {
+		a.post(func() {
 			if a.closed {
 				return
 			}
-			a.updateDownloading, a.updateCancel = false, nil
+			a.updateDownloading.Set(false)
+			a.updateCancel = nil
 			if err != nil {
-				a.updateErr = err.Error()
-				a.updateStatus = msg("Update download failed: %s", err)
+				a.updateErr.Set(err.Error())
+				a.updateStatus.Set(msg("Update download failed: %s", err))
 			} else {
-				a.updateReady = true
-				a.updateStatus = msg("Update ready. Install and restart when you are ready.")
+				a.updateReady.Set(true)
+				a.updateStatus.Set(msg("Update ready. Install and restart when you are ready."))
 			}
-			a.refreshUpdateViews()
 		})
 	}()
-	a.refreshUpdateViews()
 }
 
 func (a *app) installUpdate() {
-	if !a.updateReady || a.closed {
+	if !a.updateReady.Peek() || a.closed {
 		return
 	}
 	if !a.flushSettings() {
@@ -154,54 +140,86 @@ func (a *app) installUpdate() {
 	}
 	a.savePrefs()
 	restartApp()
-	a.refreshUpdateViews()
 }
 
-func (a *app) updateAction() (string, func()) {
+func (a *app) appUpdateActionLabel() string {
+	loc := a.lang.Get()
 	switch {
-	case a.updateDownloading:
-		if a.updateTotal > 0 {
-			percent := int(min(a.updateBytes, a.updateTotal) * 100 / a.updateTotal)
-			return a.tr("Downloading… %d%%", percent), nil
+	case a.updateDownloading.Get():
+		total := a.updateTotal.Get()
+		if total > 0 {
+			pct := int(min(a.updateBytes.Get(), total) * 100 / total)
+			return a.translateFor(loc, "Downloading… %d%%", pct)
 		}
-		return a.tr("Downloading…"), nil
-	case a.updateReady:
-		return a.tr("Install and restart"), a.installUpdate
-	case a.availableUpdate != nil:
-		if a.updateStatus.key == "Update download failed: %s" {
-			return a.tr("Retry download"), a.downloadUpdate
+		return a.translateFor(loc, "Downloading…")
+	case a.updateReady.Get():
+		return a.translateFor(loc, "Install and restart")
+	case a.availableUpdate.Get() != nil:
+		if a.updateStatus.Get().key == "Update download failed: %s" {
+			return a.translateFor(loc, "Retry download")
 		}
-		return a.tr("Download update"), a.downloadUpdate
+		return a.translateFor(loc, "Download update")
 	}
-	return "", nil
+	return ""
 }
 
-func (a *app) updatePreferences(c *ui.Context) {
-	ui.Column(c).FillWidth().Gap(8).Children(func() {
-		if a.updateStatus.key != "" {
-			muted(c, a.updateStatus.text(a))
-		}
-		ui.Row(c).Gap(8).Children(func() {
-			button(c, a.tr("Check for updates")).Disabled(a.updateChecking || a.updateDownloading).OnClick(a.checkUpdates)
-			if label, action := a.updateAction(); label != "" {
-				primaryButton(c, label).Disabled(action == nil).OnClick(func() {
-					if action != nil {
-						action()
+func (a *app) runAppUpdateAction() {
+	switch {
+	case a.updateDownloading.Peek():
+		return
+	case a.updateReady.Peek():
+		a.installUpdate()
+	case a.availableUpdate.Peek() != nil:
+		a.downloadUpdate()
+	}
+}
+
+func (a *app) appUpdateCard() {
+	ui.Column().Style(surfaceCardStyle, s.Width(s.Fill), s.Padding(18), s.Gap(12)).Children(func() {
+		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(10)).Children(func() {
+			brandMark(28)
+			ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
+				ui.Text(a.t("PanReel application")).Style(s.FontSize(14), s.FontWeight(s.Semibold))
+				ui.Text(a.t("Version %s", appVersion)).Style(mutedTextStyle)
+			})
+			ui.Show(func() bool { return a.availableUpdate.Get() != nil || a.updateReady.Get() }, func() {
+				statusPill(func() string {
+					if a.updateReady.Get() {
+						return a.translateFor(a.lang.Get(), "Ready to install")
 					}
-				})
-			}
+					if up := a.availableUpdate.Get(); up != nil {
+						return "v" + up.version
+					}
+					return ""
+				}, s.Palette.Accent, s.Palette.Selection)
+			})
+		})
+
+		ui.Show(func() bool { return a.updateStatus.Get().key != "" }, func() {
+			ui.Text(func() string {
+				return a.updateStatus.Get().textReactive(a)
+			}).Style(mutedTextStyle)
+		})
+
+		ui.Show(func() bool { return a.updateDownloading.Get() && a.updateTotal.Get() > 0 }, func() {
+			ui.ProgressBar(func() float64 {
+				total := a.updateTotal.Get()
+				if total <= 0 {
+					return 0
+				}
+				return float64(min(a.updateBytes.Get(), total)) / float64(total)
+			}).Style(s.Width(s.Fill), s.Height(6))
+		})
+
+		ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+			actionBtn(a.t("Check for updates"), false).
+				Disabled(func() bool { return a.updateChecking.Get() || a.updateDownloading.Get() }).
+				OnClick(a.checkUpdates)
+			ui.Show(func() bool { return a.appUpdateActionLabel() != "" }, func() {
+				actionBtn(a.appUpdateActionLabel, true).
+					Disabled(a.updateDownloading).
+					OnClick(a.runAppUpdateAction)
+			})
 		})
 	})
-}
-
-func (a *app) updateNoticeView(c *ui.Context, pal *palette) {
-	if label, action := a.updateAction(); label != "" {
-		iconButton(c, "app-update", updateIcon, label, pal, func() {
-			if action != nil {
-				action()
-			}
-		}).Disabled(action == nil).TextColor(pal.accentInk)
-	} else if a.updateNotice && a.updateErr != "" {
-		iconButton(c, "app-update-error", alertIcon, a.tr("Update check failed"), pal, func() { a.openPreferencesTab(preferencesUpdates) }).TextColor(pal.warning)
-	}
 }

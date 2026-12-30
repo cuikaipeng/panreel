@@ -65,7 +65,7 @@ func collect(check bool) error {
 			env := append(os.Environ(), "CGO_ENABLED=0", "GOOS="+target.os, "GOARCH="+target.arch)
 			if engine {
 				dir, entry = engineDir, "."
-				env = append(env, "GOTOOLCHAIN=go1.27.4", "GOMODCACHE="+filepath.Join(root, ".cache", "pansou", "go-mod"))
+				env = append(env, "GOTOOLCHAIN=go1.27.5", "GOMODCACHE="+filepath.Join(root, ".cache", "pansou", "go-mod"))
 				args = append(args, "-modfile="+filepath.Join(root, "buildtools", "pansou.mod"), "-mod=readonly")
 			}
 			cmd := exec.Command("go", append(args, entry)...)

@@ -27,8 +27,8 @@ func TestMenuChecksBothUpdatesWithoutDownloadingOrDuplicatingRequests(t *testing
 	defer cancel()
 	a.ctx = ctx
 	a.engine = &engine.Manager{DataDir: t.TempDir()}
-	// A manual check must work even if both automatic checks are turned off.
 	a.prefs.CheckUpdates, a.prefs.CheckEngineUpdates = false, false
+	a.syncPrefsSignals()
 	queue := make(chan func(), 8)
 	a.dispatch = func(fn func()) { queue <- fn }
 	var appChecks, engineChecks, downloads atomic.Int32
@@ -66,24 +66,22 @@ func TestMenuChecksBothUpdatesWithoutDownloadingOrDuplicatingRequests(t *testing
 	}
 	menu := a.applicationMenu()
 	menu.ItemByID("about").Click(nil, nil)
-	if !a.prefsOpen || a.prefsTab != preferencesAbout {
+	if a.page.Peek() != pageSettings || a.prefsTab.Peek() != preferencesUpdates {
 		t.Fatal("About did not open the app information page")
 	}
 	check := menu.ItemByID("check-updates")
 	check.Click(nil, nil)
-	if !a.prefsOpen || a.prefsTab != preferencesUpdates || !a.updateChecking || !a.engineChecking || !a.updateNotice {
+	if a.page.Peek() != pageSettings || a.prefsTab.Peek() != preferencesUpdates || !a.updateChecking.Peek() || !a.engineChecking.Peek() || !a.updateNotice.Peek() {
 		t.Fatal("menu must show the update page and start both manual checks")
 	}
-	// Selecting the menu again should bring progress back without starting
-	// duplicate requests or changing an in-progress check.
-	a.prefsTab = preferencesGeneral
+	a.prefsTab.Set(preferencesGeneral)
 	check.Click(nil, nil)
-	if a.prefsTab != preferencesUpdates {
+	if a.prefsTab.Peek() != preferencesUpdates {
 		t.Fatal("repeated check did not return to update progress")
 	}
 	unblock()
 	deadline := time.After(3 * time.Second)
-	for a.updateChecking || a.engineChecking {
+	for a.updateChecking.Peek() || a.engineChecking.Peek() {
 		select {
 		case fn := <-queue:
 			fn()
@@ -91,10 +89,10 @@ func TestMenuChecksBothUpdatesWithoutDownloadingOrDuplicatingRequests(t *testing
 			t.Fatal("update checks did not complete")
 		}
 	}
-	if appChecks.Load() != 1 || engineChecks.Load() != 1 || downloads.Load() != 0 || a.updateDownloading || a.engineUpdating {
+	if appChecks.Load() != 1 || engineChecks.Load() != 1 || downloads.Load() != 0 || a.updateDownloading.Peek() || a.engineUpdating.Peek() {
 		t.Fatalf("checks/downloads = %d/%d/%d", appChecks.Load(), engineChecks.Load(), downloads.Load())
 	}
-	if a.availableUpdate == nil || a.updateStatus.key != "Version %s is available" || a.engineUpdateStatus.key != "The PanSou update channel is not published yet. The bundled engine remains available." {
+	if a.availableUpdate.Peek() == nil || a.updateStatus.Peek().key != "Version %s is available" || a.engineUpdateStatus.Peek().key != "The PanSou update channel is not published yet. The bundled engine remains available." {
 		t.Fatal("check outcomes were not presented separately")
 	}
 }

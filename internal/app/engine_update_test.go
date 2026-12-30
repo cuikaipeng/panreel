@@ -90,7 +90,10 @@ func TestRealEngineUpdateAndRollback(t *testing.T) {
 	u.Key = pub
 	u.Base = server.URL + "/"
 	sum := func(data []byte) string { h := sha256.Sum256(data); return hex.EncodeToString(h[:]) }
-	r := engineupdate.Release{Protocol: 1, Revision: catalog.Bundled.Revision, Catalog: catalog.Bundled, BuiltAt: time.Now(), Assets: map[string]engineupdate.Asset{u.Target: {URL: u.Base + "engine.tar.gz", Size: int64(archive.Len()), SHA256: sum(archive.Bytes()), BinarySHA256: sum(binary)}}}
+	r := engineupdate.Release{
+		Protocol: 1, Revision: catalog.Bundled.Revision, Catalog: catalog.Bundled, BuiltAt: time.Now(),
+		Assets: map[string]engineupdate.Asset{u.Target: {URL: u.Base + "engine.tar.gz", Size: int64(archive.Len()), SHA256: sum(archive.Bytes()), BinarySHA256: sum(binary)}},
+	}
 	signed, err := engineupdate.Sign(r, key)
 	if err != nil {
 		t.Fatal(err)
@@ -104,10 +107,10 @@ func TestRealEngineUpdateAndRollback(t *testing.T) {
 	newEngineUpdater = func(string, model.Settings) *engineupdate.Updater { return u }
 	queue := make(chan func(), 8)
 	a.dispatch = func(fn func()) { queue <- fn }
-	a.engineAvailable = &r
-	a.online = true
+	a.engineAvailable.Set(&r)
+	a.online.Set(true)
 	a.installEngineUpdate()
-	for a.engineUpdating {
+	for a.engineUpdating.Peek() {
 		select {
 		case fn := <-queue:
 			fn()
@@ -116,8 +119,8 @@ func TestRealEngineUpdateAndRollback(t *testing.T) {
 		}
 	}
 	a.engineWork.Wait()
-	if a.engineInstalled == nil || a.engineUpdateStatus.key != "PanSou updated. No app restart required." {
-		t.Fatal(a.engineUpdateStatus)
+	if a.engineInstalled == nil || a.engineUpdateStatus.Peek().key != "PanSou updated. No app restart required." {
+		t.Fatal(a.engineUpdateStatus.Peek())
 	}
 	active, err := u.Active()
 	if err != nil || active == nil {
@@ -135,8 +138,6 @@ func TestRealEngineUpdateAndRollback(t *testing.T) {
 	if err != nil || len(saved) != 1 {
 		t.Fatal("favorites changed", err)
 	}
-	// A replacement that cannot start must preserve the installed engine,
-	// active pointer and settings, and resume serving requests immediately.
 	broken := *active
 	broken.Binary = filepath.Join(dir, "does-not-exist")
 	err = a.switchEngine(ctx, u, &broken, a.settings, active, a.settings, catalog.Current())
@@ -150,8 +151,6 @@ func TestRealEngineUpdateAndRollback(t *testing.T) {
 	if err != nil || after.ID != active.ID {
 		t.Fatal("rollback lost active version", err)
 	}
-	// Simulate a valid installed catalog with a newly introduced plugin.
-	// A user who disabled only that plugin must keep it disabled on restart.
 	updated := active.Release
 	updated.Catalog.Plugins = append(append([]catalog.Plugin{}, updated.Catalog.Plugins...), catalog.Plugin{ID: "new_plugin"})
 	signed, err = engineupdate.Sign(updated, key)
@@ -168,7 +167,6 @@ func TestRealEngineUpdateAndRollback(t *testing.T) {
 	if len(reopened.settings.Plugins) != len(catalog.Bundled.Plugins) || len(catalog.Current().Plugins) != len(catalog.Bundled.Plugins)+1 {
 		t.Fatal("restart re-enabled a disabled new plugin")
 	}
-	// A crash can leave newer settings with the old/bundled pointer.
 	if err = u.Activate(nil); err != nil {
 		t.Fatal(err)
 	}

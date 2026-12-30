@@ -4,10 +4,10 @@ import (
 	"embed"
 	"encoding/json"
 	"fmt"
+	"strings"
+
 	"github.com/egoist/mygo"
 	_ "github.com/egoist/mygo/locales/zh-Hans"
-	"github.com/egoist/mygo/ui"
-	"strings"
 )
 
 //go:embed locales/*.json
@@ -30,12 +30,18 @@ var dictionaries = func() map[string]map[string]string {
 }()
 
 func initializeLanguages() {
-	// Our JSON dictionaries are independent of MyGo's catalog registry.
-	// Without this declaration Locale() resolves every system to English.
+	// Declare supported languages so MyGo resolves Chinese locales accurately.
 	mygo.App.SetLanguages("en", "zh-Hans")
 }
 
-func (a *app) locale() string {
+func normalizeLocale(lang string) string {
+	if strings.HasPrefix(lang, "zh") {
+		return "zh-Hans"
+	}
+	return "en"
+}
+
+func (a *app) resolveLocale() string {
 	lang := a.prefs.Language
 	if lang == "system" {
 		if a.window != nil {
@@ -44,14 +50,11 @@ func (a *app) locale() string {
 			lang = "zh-Hans"
 		}
 	}
-	if strings.HasPrefix(lang, "zh") {
-		return "zh-Hans"
-	}
-	return "en"
+	return normalizeLocale(lang)
 }
 
-func (a *app) tr(key string, args ...any) string {
-	text := dictionaries[a.locale()][key]
+func (a *app) translateFor(loc, key string, args ...any) string {
+	text := dictionaries[loc][key]
 	if text == "" {
 		text = key
 	}
@@ -61,13 +64,22 @@ func (a *app) tr(key string, args ...any) string {
 	return text
 }
 
-func (a *app) applyLocale() {
-	if a.window == nil {
-		return
-	}
-	a.setLocale()
-	a.refreshLocale()
+// tr translates immediately using the current resolved locale (safe in handlers/tests).
+func (a *app) tr(key string, args ...any) string {
+	return a.translateFor(a.lang.Peek(), key, args...)
 }
+
+// t returns a reactive StringValue that updates whenever the app language changes.
+func (a *app) t(key string, args ...any) func() string {
+	return func() string {
+		return a.translateFor(a.lang.Get(), key, args...)
+	}
+}
+
+func (a *app) syncLocaleSignal() {
+	a.lang.Set(a.resolveLocale())
+}
+
 func (a *app) setLocale() {
 	tag := a.prefs.Language
 	if tag == "system" {
@@ -75,31 +87,14 @@ func (a *app) setLocale() {
 	}
 	mygo.App.SetLocale(tag)
 }
-func (a *app) refreshLocale() {
-	mygo.App.SetMenu(a.applicationMenu())
-	if a.settingsWin != nil {
-		a.settingsWin.SetTitle(a.tr("Preferences"))
-	}
-	a.refreshViews()
-}
 
-// Translate only presentation; stored selections remain independent of locale.
-func (a *app) selectValue(c *ui.Context, value *string, options []string) ui.Element {
-	labels := make([]string, len(options))
-	for i, k := range options {
-		labels[i] = a.tr(k)
+func (a *app) applyLocale() {
+	a.syncLocaleSignal()
+	if a.window == nil {
+		return
 	}
-	selected := a.tr(*value)
-	e := enamelButton(c, ui.Select(c, &selected, labels), false).MinWidth(0).Height(30)
-	if e.Changed() {
-		for i, label := range labels {
-			if label == selected {
-				*value = options[i]
-				break
-			}
-		}
-	}
-	return e
+	a.setLocale()
+	mygo.App.SetMenu(a.applicationMenu())
 }
 
 type message struct {
@@ -109,3 +104,6 @@ type message struct {
 
 func msg(key string, args ...any) message { return message{key, args} }
 func (m message) text(a *app) string      { return a.tr(m.key, m.args...) }
+func (m message) textReactive(a *app) string {
+	return a.translateFor(a.lang.Get(), m.key, m.args...)
+}

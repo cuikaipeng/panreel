@@ -3,6 +3,7 @@ package model
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/url"
 	"regexp"
 	"slices"
@@ -74,7 +75,7 @@ func (s Settings) EffectiveProxyMode() string {
 }
 
 func Defaults() Settings {
-	return Settings{Drives: catalog.DriveIDs(), Plugins: catalog.PluginIDs(), Channels: []string{}, Source: "all", Timeout: 45, Concurrency: 16, CacheMB: 100, PluginEnv: map[string]string{}, Theme: "system"}
+	return Settings{Drives: catalog.DriveIDs(), Plugins: catalog.PluginIDs(), Channels: []string{}, Source: "all", Timeout: 45, Concurrency: 64, CacheMB: 100, PluginEnv: map[string]string{}, Theme: "system"}
 }
 
 // Missing/null is the legacy all-types setting; an explicit empty array means
@@ -90,9 +91,27 @@ func (s Settings) AllowsDrive(id string) bool {
 	return slices.Contains(s.EnabledDrives(), id)
 }
 func (s Settings) Clone() Settings {
-	b, _ := json.Marshal(s)
-	var out Settings
-	_ = json.Unmarshal(b, &out)
+	out := s
+	if s.Drives != nil {
+		out.Drives = slices.Clone(s.Drives)
+	}
+	if s.Plugins != nil {
+		out.Plugins = slices.Clone(s.Plugins)
+	}
+	if s.Channels != nil {
+		out.Channels = slices.Clone(s.Channels)
+	}
+	if s.CustomChannels != nil {
+		out.CustomChannels = slices.Clone(s.CustomChannels)
+	}
+	if s.PluginEnv != nil {
+		out.PluginEnv = maps.Clone(s.PluginEnv)
+	} else {
+		out.PluginEnv = map[string]string{}
+	}
+	if s.Extensions != nil {
+		out.Extensions = slices.Clone(s.Extensions)
+	}
 	return out
 }
 
@@ -143,8 +162,8 @@ func (s Settings) ValidateCatalog(c catalog.Catalog) error {
 	if s.Timeout < 5 || s.Timeout > 180 {
 		return fmt.Errorf("搜索超时需为 5–180 秒")
 	}
-	if s.Concurrency < 1 || s.Concurrency > 64 {
-		return fmt.Errorf("并发数需为 1–64")
+	if s.Concurrency < 1 || s.Concurrency > 128 {
+		return fmt.Errorf("并发数需为 1–128")
 	}
 	if s.CacheMB < 20 || s.CacheMB > 2048 {
 		return fmt.Errorf("缓存上限需为 20–2048 MB")

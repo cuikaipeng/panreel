@@ -4,7 +4,7 @@ PanReel uses Go and MyGo native UI. PanSou is an independent, pinned executable 
 
 ## Local workflow
 
-Use Go 1.27.4+ and Git. `pnpm dev` prepares the matching engine and opens the desktop window in one terminal. pnpm is optional and has no frontend dependencies. `make dev` provides the same workflow on POSIX systems. PanSou builds use Go 1.27.4 with the reviewed dependency manifest in `buildtools/pansou.mod`; the upstream source remains pinned. See [engine build notes](buildtools/README.md).
+Use Go 1.27.5+ and Git. `pnpm dev` prepares the matching engine and opens the desktop window in one terminal. pnpm is optional and has no frontend dependencies. `make dev` provides the same workflow on POSIX systems. PanSou builds use Go 1.27.5 with the reviewed dependency manifest in `buildtools/pansou.mod`; the upstream source remains pinned. See [engine build notes](buildtools/README.md).
 
 Before opening a PR, run `pnpm test`, `pnpm check`, and `pnpm release:check`. For concurrency, persistence or process changes, also run `pnpm test:race` and the real engine integration test:
 

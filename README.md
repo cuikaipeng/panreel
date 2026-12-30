@@ -19,8 +19,8 @@ The app searches public shares. It does not provide drive account login, file tr
 
 Download packages from [Releases](https://github.com/cuikaipeng/panreel/releases).
 
-- **macOS 13+**, Apple Silicon / Intel: open `panreel-0.1.0.dmg` and drag **PanReel.app** into **Applications**.
-- **Windows 10/11 x64**: run `panreel-setup-0.1.0-amd64.exe`. Keep the bundled engine installed with the app.
+- **macOS 13+**, Apple Silicon / Intel: open `panreel-0.2.0.dmg` and drag **PanReel.app** into **Applications**.
+- **Windows 10/11 x64**: run `panreel-setup-0.2.0-amd64.exe`. Keep the bundled engine installed with the app.
 
 ### macOS first launch
 
@@ -59,7 +59,7 @@ Checks run **only while PanReel is open**; allow system notifications. Eleven dr
 
 ## Develop
 
-Requires Git, Go **1.27.4+** and pnpm for the aliases below. The first run downloads the pinned PanSou source and its engine dependencies.
+Requires Git, Go **1.27.5+** and pnpm for the aliases below. The first run downloads the pinned PanSou source and its engine dependencies.
 
 ```sh
 pnpm dev            # prepare the engine and launch the app in one terminal
