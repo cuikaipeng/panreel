@@ -121,6 +121,7 @@ impl Service {
             plugins,
             tg,
             plugin_progress,
+            combination: None,
             supplements,
         };
         Ok((view.render(), pending))

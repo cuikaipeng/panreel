@@ -20,7 +20,7 @@ import (
 
 const rustToolchain = "1.100.0"
 
-var revision = "e261123a49d6ed21a033a70bed5b96ea1b400692"
+var revision = "8e0ae2d92d3055a0fe7b37c73f40153f96571cf4"
 
 type plugin struct {
 	ID  string   `json:"id"`
@@ -68,14 +68,18 @@ func rustTarget(platform string) (triple, osName, archName, binaryName string, e
 	}
 }
 
-func extractPlugins(configSource string) ([]plugin, error) {
-	match := regexp.MustCompile(`pub const DEFAULT_PLUGINS:\s*&str\s*=\s*"([^"]+)";`).FindStringSubmatch(configSource)
-	if len(match) != 2 {
-		return nil, fmt.Errorf("upstream DEFAULT_PLUGINS constant not found")
+func extractPlugins(configSource, dockerfileSource string) ([]plugin, error) {
+	var rawList string
+	if match := regexp.MustCompile(`pub const DEFAULT_PLUGINS:\s*&str\s*=\s*"([^"]+)";`).FindStringSubmatch(configSource); len(match) == 2 {
+		rawList = match[1]
+	} else if match := regexp.MustCompile(`(?m)(?:^ENV\s+|^\s+)ENABLED_PLUGINS="?([a-zA-Z0-9_,-]+)"?(?:\s|\\|$)`).FindStringSubmatch(dockerfileSource); len(match) == 2 {
+		rawList = match[1]
+	} else {
+		return nil, fmt.Errorf("upstream default plugins not found in config.rs or Dockerfile")
 	}
 	seen := map[string]bool{}
 	var plugins []plugin
-	for _, raw := range strings.Split(match[1], ",") {
+	for _, raw := range strings.Split(rawList, ",") {
 		id := strings.TrimSpace(raw)
 		if id == "" || seen[id] {
 			continue
@@ -246,7 +250,8 @@ func prepare(targets string) error {
 	if err != nil {
 		return fmt.Errorf("read upstream config.rs: %w", err)
 	}
-	plugins, err := extractPlugins(string(configBytes))
+	dockerfileBytes, _ := exec.Command("git", "-C", source, "show", revision+":Dockerfile").Output()
+	plugins, err := extractPlugins(string(configBytes), string(dockerfileBytes))
 	if err != nil {
 		return err
 	}

@@ -82,3 +82,41 @@ func TestCheckoutRevisionInitializesEmptyCacheAndReplacesPatchedRevision(t *test
 		t.Fatalf("untracked generated patch survived revision switch")
 	}
 }
+
+func TestExtractPlugins(t *testing.T) {
+	sample := "p01,p02,p03,p04,p05,p06,p07,p08,p09,p10,p11,p12,p13,p14,p15,p16,p17,p18,p19,p20,p01"
+	t.Run("config constant", func(t *testing.T) {
+		got, err := extractPlugins(`pub const DEFAULT_PLUGINS: &str = "`+sample+`";`, "")
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if len(got) != 20 || got[0].ID != "p01" || got[19].ID != "p20" {
+			t.Fatalf("unexpected plugins: %+v", got)
+		}
+	})
+	t.Run("dockerfile standalone ENV", func(t *testing.T) {
+		dockerfile := "FROM debian:bookworm-slim\nENV ENABLED_PLUGINS=" + sample + "\nENV CACHE_PATH=/app/cache\n"
+		got, err := extractPlugins("// no DEFAULT_PLUGINS constant", dockerfile)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if len(got) != 20 || got[0].ID != "p01" || got[19].ID != "p20" {
+			t.Fatalf("unexpected plugins: %+v", got)
+		}
+	})
+	t.Run("dockerfile multiline ENV", func(t *testing.T) {
+		dockerfile := "ENV CACHE_PATH=/app/cache \\\n    ENABLED_PLUGINS=" + sample + " \\\n    PORT=8888\n"
+		got, err := extractPlugins("", dockerfile)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if len(got) != 20 || got[0].ID != "p01" || got[19].ID != "p20" {
+			t.Fatalf("unexpected plugins: %+v", got)
+		}
+	})
+	t.Run("missing everywhere", func(t *testing.T) {
+		if _, err := extractPlugins("", "FROM scratch\n"); err == nil {
+			t.Fatal("expected error when no default plugin list is present")
+		}
+	})
+}
