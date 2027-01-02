@@ -12,6 +12,7 @@ import (
 
 	"github.com/cuikaipeng/panreel/internal/model"
 	"github.com/cuikaipeng/panreel/internal/search"
+	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -297,5 +298,20 @@ func TestRenderDesktopArtifacts(t *testing.T) {
 
 			tt.Close()
 		}
+	}
+}
+
+func TestWindowCloseAllowsAppQuitAndRelaunch(t *testing.T) {
+	quits := 0
+	userClose := &mygo.CloseEvent{Quitting: false}
+	handleWindowClose(userClose, func() { quits++ })
+	if !userClose.DefaultPrevented() || quits != 1 {
+		t.Fatalf("user window close should route through App.Quit: prevented=%v quits=%d", userClose.DefaultPrevented(), quits)
+	}
+
+	appQuitClose := &mygo.CloseEvent{Quitting: true}
+	handleWindowClose(appQuitClose, func() { quits++ })
+	if appQuitClose.DefaultPrevented() || quits != 1 {
+		t.Fatalf("quitting/relaunching window close must not prevent close or re-enter Quit: prevented=%v quits=%d", appQuitClose.DefaultPrevented(), quits)
 	}
 }

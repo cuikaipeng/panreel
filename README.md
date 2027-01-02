@@ -19,8 +19,8 @@ The app searches public shares. It does not provide drive account login, file tr
 
 Download packages from [Releases](https://github.com/cuikaipeng/panreel/releases).
 
-- **macOS 13+**, Apple Silicon / Intel: open `panreel-0.3.1.dmg` and drag **PanReel.app** into **Applications**.
-- **Windows 10/11 x64**: run `panreel-setup-0.3.1-amd64.exe`. Keep the bundled engine installed with the app.
+- **macOS 13+**, Apple Silicon / Intel: open `panreel-0.3.2.dmg` and drag **PanReel.app** into **Applications**.
+- **Windows 10/11 x64**: run `panreel-setup-0.3.2-amd64.exe`. Keep the bundled engine installed with the app.
 
 ### macOS first launch
 

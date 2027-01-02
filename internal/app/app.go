@@ -25,7 +25,7 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-const appVersion = "0.3.1"
+const appVersion = "0.3.2"
 
 // Stable internal filter & mode identifiers (never translated values).
 const (
@@ -412,8 +412,7 @@ func Run() error {
 		}))
 		mygo.App.OnLocaleChanged(func(string) { a.applyLocale() })
 		a.window.OnClose(func(e *mygo.CloseEvent) {
-			e.PreventDefault()
-			mygo.App.Quit()
+			handleWindowClose(e, mygo.App.Quit)
 		})
 		a.applyAppearance()
 		a.applyLocale()
@@ -444,6 +443,14 @@ func Run() error {
 		_ = a.store.Close()
 	}
 	return err
+}
+
+func handleWindowClose(e *mygo.CloseEvent, quit func()) {
+	if e == nil || e.Quitting {
+		return
+	}
+	e.PreventDefault()
+	quit()
 }
 
 func (a *app) post(fn func()) {

@@ -19,8 +19,8 @@
 
 从 [Releases](https://github.com/cuikaipeng/panreel/releases) 下载安装包。
 
-- **macOS 13+**，支持 Apple Silicon / Intel：打开 `panreel-0.3.1.dmg`，将 **PanReel.app** 拖入 **Applications（应用程序）**。
-- **Windows 10/11 x64**：运行 `panreel-setup-0.3.1-amd64.exe`，保留随应用安装的引擎文件。
+- **macOS 13+**，支持 Apple Silicon / Intel：打开 `panreel-0.3.2.dmg`，将 **PanReel.app** 拖入 **Applications（应用程序）**。
+- **Windows 10/11 x64**：运行 `panreel-setup-0.3.2-amd64.exe`，保留随应用安装的引擎文件。
 
 ### macOS 首次启动
 
