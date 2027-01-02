@@ -20,7 +20,10 @@ func checkoutRevision(source, revision string) error {
 	}
 	if len(head) != 0 {
 		// Retire generated desktop patches before switching upstream revisions.
-		if err = run(source, nil, "git", "restore", "--source=HEAD", "--", "main.go", "config/config.go", "plugin/plugin.go", "service/search_service.go"); err != nil {
+		if err = run(source, nil, "git", "reset", "--hard", "HEAD"); err != nil {
+			return err
+		}
+		if err = run(source, nil, "git", "clean", "-fd"); err != nil {
 			return err
 		}
 	}

@@ -25,13 +25,13 @@ func TestBundledEngineProgress(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	manifest, err := filepath.Abs("../../buildtools/pansou.mod")
-	if err != nil {
-		t.Fatal(err)
-	}
-	cmd := exec.Command("go", "test", "-modfile="+manifest, "-mod=readonly", "-count=1", "-timeout=30s", "./service", "-run", "^TestPanReelProgress")
+	cmd := exec.Command("cargo", "test", "--locked", "-p", "pansou-service", "panreel_progress")
 	cmd.Dir = filepath.Join(cache, "source")
-	cmd.Env = append(os.Environ(), "GOTOOLCHAIN=go1.27.5", "GOCACHE="+filepath.Join(cache, "go-build"), "GOMODCACHE="+filepath.Join(cache, "go-mod"))
+	cmd.Env = append(os.Environ(),
+		"RUSTUP_TOOLCHAIN=1.100.0",
+		"CARGO_HOME="+filepath.Join(cache, "cargo"),
+		"CARGO_TARGET_DIR="+filepath.Join(cache, "target"),
+	)
 	if output, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("engine progress integration failed: %v\n%s", err, output)
 	}

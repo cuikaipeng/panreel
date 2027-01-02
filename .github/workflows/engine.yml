@@ -37,10 +37,42 @@ jobs:
             echo 'changed=false' >> "$GITHUB_OUTPUT"
           fi
 
+  audit:
+    needs: check
+    if: needs.check.outputs.changed == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Audit upstream Cargo.lock vulnerabilities before publication
+        env:
+          UPSTREAM_REVISION: ${{ needs.check.outputs.revision }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p upstream cargo-audit
+          git -C upstream init
+          git -C upstream remote add origin https://github.com/fish2018/pansou.git
+          git -C upstream fetch --depth 1 origin "$UPSTREAM_REVISION"
+          git -C upstream show "$UPSTREAM_REVISION:Cargo.lock" > Cargo.lock
+          curl --fail --location --silent --show-error https://github.com/rustsec/rustsec/releases/download/cargo-audit%2Fv0.23.0/cargo-audit-x86_64-unknown-linux-gnu-v0.23.0.tgz -o cargo-audit/archive.tgz
+          echo "b77993532b253fcbf550996d7716465ec3d734d4e74e7f87bfb65a19add0fb59  cargo-audit/archive.tgz" | sha256sum -c -
+          tar -xzf cargo-audit/archive.tgz -C cargo-audit
+          audit_bin=$(find cargo-audit -type f -name cargo-audit | head -n 1)
+          "$audit_bin" audit -f Cargo.lock
+
   build:
     needs: check
     if: needs.check.outputs.changed == 'true'
-    runs-on: macos-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            engines: darwin/arm64,darwin/amd64
+            artifact: darwin
+          - os: windows-latest
+            engines: windows/amd64
+            artifact: windows
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -48,33 +80,45 @@ jobs:
       - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
+          cache: true
+      - name: Set up Rust toolchain for PanSou
+        shell: bash
+        run: |
+          set -euo pipefail
+          rustup toolchain install 1.100.0 --profile minimal
+          if [ "${{ runner.os }}" = "macOS" ]; then
+            rustup target add --toolchain 1.100.0 aarch64-apple-darwin x86_64-apple-darwin
+          fi
       - name: Build desktop-adapted engines
         env:
           UPSTREAM_REVISION: ${{ needs.check.outputs.revision }}
           GOFLAGS: -buildvcs=false
-        run: go run ./cmd/prepare -revision "$UPSTREAM_REVISION" -platform darwin/arm64,darwin/amd64,windows/amd64
+        run: go run ./cmd/prepare -revision "$UPSTREAM_REVISION" -platform ${{ matrix.engines }}
       - name: Verify protocol, empty channels and process lifetime
         env:
           PANREEL_ENGINE_TEST: '1'
         run: go test -count=1 ./internal/engine ./internal/model ./internal/search ./internal/engineupdate
-      - name: Verify reviewed licenses and assemble archives
-        run: |
-          go run ./cmd/licenses -check
-          go run ./cmd/engine-release
-      - name: Check engine vulnerabilities before publication
+      - name: Verify reviewed licenses
+        run: go run ./cmd/licenses -check
+      - name: Stage platform engine binaries and catalog
         shell: bash
         run: |
           set -euo pipefail
-          go install golang.org/x/vuln/cmd/govulncheck@v1.9.0
-          GOFLAGS='-buildvcs=false -modfile=../../../buildtools/pansou.mod -mod=readonly' GOTOOLCHAIN=go1.27.5 govulncheck -C .cache/pansou/source .
+          mkdir -p build/engine-stage/resources
+          cp internal/catalog/catalog.json "build/engine-stage/catalog-${{ matrix.artifact }}.json"
+          for target in $(echo "${{ matrix.engines }}" | tr ',' ' '); do
+            dir="resources/${target//\//-}/bin"
+            mkdir -p "build/engine-stage/$dir"
+            cp "$dir"/* "build/engine-stage/$dir/"
+          done
       - uses: actions/upload-artifact@v7
         with:
-          name: engine-unsigned
-          path: build/engine-release/*
+          name: engine-${{ matrix.artifact }}
+          path: build/engine-stage
           if-no-files-found: error
 
   publish:
-    needs: [check, build]
+    needs: [check, audit, build]
     if: needs.check.outputs.changed == 'true'
     runs-on: ubuntu-latest
     permissions:
@@ -88,12 +132,21 @@ jobs:
           go-version-file: go.mod
       - uses: actions/download-artifact@v8
         with:
-          name: engine-unsigned
-          path: build/engine-release
-      - name: Verify and sign without executing upstream code
+          pattern: engine-*
+          path: build/engine-stage
+          merge-multiple: true
+      - name: Assemble, verify and sign without executing upstream code
         env:
           MYGO_UPDATER_PRIVATE_KEY: ${{ secrets.MYGO_UPDATER_PRIVATE_KEY }}
-        run: go run ./cmd/engine-release -sign
+          GOFLAGS: -buildvcs=false
+        shell: bash
+        run: |
+          set -euo pipefail
+          cmp -s build/engine-stage/catalog-darwin.json build/engine-stage/catalog-windows.json
+          cp build/engine-stage/catalog-darwin.json internal/catalog/catalog.json
+          cp -R build/engine-stage/resources/. resources/
+          go run ./cmd/engine-release
+          go run ./cmd/engine-release -sign
       - name: Publish engine channel separately from application releases
         env:
           GH_TOKEN: ${{ github.token }}

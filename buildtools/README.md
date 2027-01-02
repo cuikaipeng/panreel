@@ -1,26 +1,24 @@
 # PanSou desktop build
 
-The engine source is pinned by `cmd/prepare`. The `pansou-*.go.txt` files add loopback authentication, process lifetime and search progress support; they do not import upstream example TG channels.
+The upstream Rust PanSou v2 engine source is pinned by `cmd/prepare`. The `pansou-desktop-*.rs.txt` files add loopback binding, bearer-token authentication, parent-pipe process lifetime, empty-channel enforcement, and a read-only search-progress snapshot endpoint; they do not fork upstream or import upstream default TG channels.
 
-## Reviewed dependency manifest
+## Toolchain and dependency locking
 
-`pansou.mod` and `pansou.sum` are the desktop engine's dependency manifest and checksums. Builds, integration tests and license collection use them with `-modfile` and `-mod=readonly`, without rewriting the upstream `go.mod`. Go 1.27.5 replaces the older Go 1.25.0 engine toolchain.
+Engine builds, integration tests, and Cargo license collection use Rust `1.100.0` (`RUSTUP_TOOLCHAIN=1.100.0`) with `--locked` against the pinned upstream `Cargo.lock`. macOS builds set `MACOSX_DEPLOYMENT_TARGET=13.0` to match the application's minimum supported macOS version.
 
-The app and engine require macOS 13 or later, matching [Go 1.27's supported minimum](https://go.dev/doc/go1.27#linker).
-
-The initial release updates Brotli to 1.2.7, JWT to 5.2.2, `x/net` to 0.62.0 and `x/text` to 0.43.0 to address known vulnerabilities. Sonic 1.15.5 supports the newer toolchain; its transitive dependencies are pinned here too. Examples of the reviewed advisories: [Brotli memory exhaustion](https://pkg.go.dev/vuln/GO-2026-6888), [HTML parsing complexity](https://pkg.go.dev/vuln/GO-2026-6860), and [JWT header allocation](https://pkg.go.dev/vuln/GO-2025-3553).
-
-An upstream update requiring different dependencies must update these manifests and reviewed licenses before publication. Do not silently replace them with the upstream files or fetch unpinned latest versions during packaging.
+An upstream update changing dependencies or licenses must pass `cargo audit` and license review before publication: run `go run ./cmd/licenses`, review the diff under `resources/licenses/`, and commit the reviewed notices.
 
 ## Validate changes
 
 ```sh
-go run ./cmd/prepare -platform darwin/arm64,darwin/amd64,windows/amd64
+rustup toolchain install 1.100.0 --profile minimal
+rustup target add --toolchain 1.100.0 aarch64-apple-darwin x86_64-apple-darwin # macOS universal
+go run ./cmd/prepare -platform darwin/arm64,darwin/amd64
 go run ./cmd/licenses -check
 PANREEL_ENGINE_TEST=1 go test -count=1 ./internal/engine ./internal/app
 go install golang.org/x/vuln/cmd/govulncheck@v1.9.0
 govulncheck ./...
-GOFLAGS='-modfile=../../../buildtools/pansou.mod -mod=readonly' GOTOOLCHAIN=go1.27.5 govulncheck -C .cache/pansou/source .
+cargo audit -f .cache/pansou/source/Cargo.lock
 ```
 
-These shell examples use POSIX syntax. Both desktop CI and independent engine publication check for reachable known vulnerabilities and fail before distributing affected builds. A clean scan covers the current vulnerability database; it is not a guarantee about undiscovered bugs or third-party service behavior.
+On Windows, run `go run ./cmd/prepare -platform windows/amd64` natively with MSVC (`x86_64-pc-windows-msvc`). Both desktop CI and independent engine publication check for known vulnerabilities (`govulncheck` for the Go app, `cargo audit` for the Rust engine) and fail before distributing affected builds.

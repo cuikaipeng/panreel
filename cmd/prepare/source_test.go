@@ -24,7 +24,11 @@ func TestCheckoutRevisionInitializesEmptyCacheAndReplacesPatchedRevision(t *test
 		}
 		return strings.TrimSpace(string(out))
 	}
-	files := []string{"main.go", "config/config.go", "plugin/plugin.go", "service/search_service.go"}
+	files := []string{
+		"crates/pansou-core/src/config.rs",
+		"crates/pansou-service/src/lib.rs",
+		"crates/pansou-server/src/main.rs",
+	}
 	write := func(dir, content string) {
 		t.Helper()
 		for _, name := range files {
@@ -55,10 +59,14 @@ func TestCheckoutRevisionInitializesEmptyCacheAndReplacesPatchedRevision(t *test
 		t.Fatalf("fresh cache HEAD = %s, want %s", got, first)
 	}
 	write(cache, "generated desktop patch\n")
+	untracked := filepath.Join(cache, "crates", "pansou-server", "src", "panreel_desktop.rs")
+	if err := os.WriteFile(untracked, []byte("// generated\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
 	if err := checkoutRevision(cache, first); err != nil {
 		t.Fatal(err)
 	}
-	if data, err := os.ReadFile(filepath.Join(cache, "main.go")); err != nil || string(data) != "generated desktop patch\n" {
+	if data, err := os.ReadFile(filepath.Join(cache, files[0])); err != nil || string(data) != "generated desktop patch\n" {
 		t.Fatal("same revision unexpectedly changed cached files", err)
 	}
 	second := commit("second revision\n")
@@ -69,5 +77,8 @@ func TestCheckoutRevisionInitializesEmptyCacheAndReplacesPatchedRevision(t *test
 		if data, err := os.ReadFile(filepath.Join(cache, name)); err != nil || string(data) != "second revision\n" {
 			t.Fatalf("%s did not update to the second revision: %v", name, err)
 		}
+	}
+	if _, err := os.Stat(untracked); !os.IsNotExist(err) {
+		t.Fatalf("untracked generated patch survived revision switch")
 	}
 }

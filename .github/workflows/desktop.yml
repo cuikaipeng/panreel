@@ -38,6 +38,14 @@ jobs:
         with:
           go-version-file: go.mod
           cache: true
+      - name: Set up Rust toolchain for bundled PanSou
+        shell: bash
+        run: |
+          set -euo pipefail
+          rustup toolchain install 1.100.0 --profile minimal
+          if [ "${{ runner.os }}" = "macOS" ]; then
+            rustup target add --toolchain 1.100.0 aarch64-apple-darwin x86_64-apple-darwin
+          fi
       - name: Check versions
         run: go run ./cmd/package -check
       - name: Test native views and domain logic
@@ -56,7 +64,19 @@ jobs:
           set -euo pipefail
           go install golang.org/x/vuln/cmd/govulncheck@v1.9.0
           govulncheck ./...
-          GOFLAGS='-buildvcs=false -modfile=../../../buildtools/pansou.mod -mod=readonly' GOTOOLCHAIN=go1.27.5 govulncheck -C .cache/pansou/source .
+          mkdir -p build/cargo-audit
+          if [ "${{ runner.os }}" = "macOS" ]; then
+            curl --fail --location --silent --show-error https://github.com/rustsec/rustsec/releases/download/cargo-audit%2Fv0.23.0/cargo-audit-aarch64-apple-darwin-v0.23.0.tgz -o build/cargo-audit/archive.tgz
+            echo "84101204e5b8013c9a8d7251766aebdef3e7fa1a3ef040cde44d65b48b8c4056  build/cargo-audit/archive.tgz" | shasum -a 256 -c -
+            tar -xzf build/cargo-audit/archive.tgz -C build/cargo-audit
+          else
+            curl --fail --location --silent --show-error https://github.com/rustsec/rustsec/releases/download/cargo-audit%2Fv0.23.0/cargo-audit-x86_64-pc-windows-msvc-v0.23.0.zip -o build/cargo-audit/archive.zip
+            echo "aafeb61206730029601a72e669a12231f8674427e6248d02f6cb382cb36d56b4  build/cargo-audit/archive.zip" | sha256sum -c -
+            unzip -q build/cargo-audit/archive.zip -d build/cargo-audit
+          fi
+          audit_bin=$(find build/cargo-audit -type f \( -name cargo-audit -o -name cargo-audit.exe \) | head -n 1)
+          "$audit_bin" audit -f .cache/pansou/source/Cargo.lock
+          rm -rf build/cargo-audit
       - name: Verify real engine catalog and lifecycle
         env:
           PANREEL_ENGINE_TEST: '1'

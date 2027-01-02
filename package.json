@@ -1,6 +1,6 @@
 {
   "name": "panreel",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "private": true,
   "description": "PanReel native desktop app — optional pnpm task aliases",
   "packageManager": "pnpm@10.13.1",

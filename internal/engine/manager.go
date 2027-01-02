@@ -104,12 +104,11 @@ func (m *Manager) Start(ctx context.Context, s model.Settings) error {
 		}
 	}()
 	outboundConcurrency := min(192, max(96, s.Concurrency*2))
-	bgWorkers := min(128, max(48, s.Concurrency))
 	values := map[string]string{
 		"PORT":                               strconv.Itoa(port),
 		"PANREEL_TOKEN":                      token,
 		"PANREEL_MANAGED":                    "1",
-		"GIN_MODE":                           "release",
+		"RUST_LOG":                           "info",
 		"AUTH_ENABLED":                       "false",
 		"ENABLED_PLUGINS":                    strings.Join(s.Plugins, ","),
 		"CHANNELS":                           strings.Join(s.Channels, ","),
@@ -126,17 +125,12 @@ func (m *Manager) Start(ctx context.Context, s model.Settings) error {
 		"TG_CHANNEL_TIMEOUT_SECONDS":         "3",
 		"TG_CHANNEL_REQUEST_TIMEOUT_SECONDS": "4",
 		"TG_BACKFILL_ENABLED":                "true",
-		"ASYNC_MAX_BACKGROUND_WORKERS":       strconv.Itoa(bgWorkers),
-		"ASYNC_MAX_BACKGROUND_TASKS":         "400",
-		"ASYNC_LOG_ENABLED":                  "false",
-		"PLUGIN_SEARCH_DETAIL_LOG":           "false",
 		"CONCURRENCY":                        strconv.Itoa(s.Concurrency),
 		"OUTBOUND_MAX_CONCURRENCY":           strconv.Itoa(outboundConcurrency),
 		"HTTP_MAX_CONNS":                     "300",
-		"UPSTREAM_MAX_IDLE_CONNS_PER_HOST":   "128",
+		"UPSTREAM_MAX_IDLE_CONNS_PER_HOST":   "64",
 		"UPSTREAM_IDLE_CONN_TIMEOUT_SECONDS": "600",
 		"HTTP_WRITE_TIMEOUT":                 "180",
-		"INSECURE_SKIP_TLS_VERIFY":           "false",
 	}
 	for k, v := range s.PluginEnv {
 		if v != "" {

@@ -1,0 +1,7 @@
+Crate: alloc-stdlib 0.3.0
+SPDX-License-Identifier: BSD-3-Clause
+Repository: https://github.com/dropbox/rust-alloc-no-stdlib
+Authors: Daniel Reiter Horn <danielrh@dropbox.com>
+
+This crate does not ship a standalone license text file in its published
+crates.io archive; license terms are declared in its Cargo.toml manifest.

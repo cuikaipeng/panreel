@@ -1,0 +1,7 @@
+Crate: selectors 0.41.0
+SPDX-License-Identifier: MPL-2.0
+Repository: https://github.com/servo/stylo
+Authors: The Servo Project Developers
+
+This crate does not ship a standalone license text file in its published
+crates.io archive; license terms are declared in its Cargo.toml manifest.

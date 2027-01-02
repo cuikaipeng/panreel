@@ -2,6 +2,7 @@ package storage
 
 import (
 	"fmt"
+	"github.com/cuikaipeng/panreel/internal/catalog"
 	"github.com/cuikaipeng/panreel/internal/model"
 	"slices"
 	"testing"
@@ -13,8 +14,9 @@ func TestFreshAndSavedEmptyChannelConfiguration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	wantPlugins := len(catalog.PluginIDs())
 	settings, err := s.Settings()
-	if err != nil || len(settings.Channels) != 0 || len(settings.CustomChannels) != 0 || len(settings.Plugins) != 75 {
+	if err != nil || len(settings.Channels) != 0 || len(settings.CustomChannels) != 0 || len(settings.Plugins) != wantPlugins {
 		t.Fatal("unexpected fresh-install sources", err)
 	}
 	settings.CustomChannels = []string{"disabled_channel"}
@@ -28,7 +30,7 @@ func TestFreshAndSavedEmptyChannelConfiguration(t *testing.T) {
 	}
 	defer s.Close()
 	got, err := s.Settings()
-	if err != nil || len(got.Channels) != 0 || len(got.Plugins) != 75 || !slices.Equal(got.CustomChannels, settings.CustomChannels) {
+	if err != nil || len(got.Channels) != 0 || len(got.Plugins) != wantPlugins || !slices.Equal(got.CustomChannels, settings.CustomChannels) {
 		t.Fatal("reopening re-enabled channels or changed plugins", err)
 	}
 }

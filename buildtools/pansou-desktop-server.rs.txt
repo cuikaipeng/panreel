@@ -1,0 +1,127 @@
+// PanReel desktop server adapter.
+// Applied to a pinned upstream build, not an upstream fork.
+use crate::{fail, management::Management};
+use axum::{
+    Extension, Json,
+    body::Bytes,
+    extract::{Request, State, rejection::BytesRejection},
+    http::{StatusCode, header},
+    middleware::Next,
+    response::{IntoResponse, Response},
+};
+use pansou_core::{SearchRequest, SearchResponse};
+use pansou_service::Service;
+use serde::Serialize;
+use serde_json::json;
+use std::sync::Arc;
+use subtle::ConstantTimeEq;
+
+const DESKTOP_REVISION: &str = "PANREEL_ENGINE_REVISION";
+
+pub fn managed() -> bool {
+    std::env::var("PANREEL_MANAGED").as_deref() == Ok("1")
+        || !std::env::var("PANREEL_TOKEN").unwrap_or_default().is_empty()
+}
+
+pub async fn authorize(request: Request, next: Next) -> Response {
+    let token = std::env::var("PANREEL_TOKEN").unwrap_or_default();
+    if token.is_empty() {
+        return next.run(request).await;
+    }
+    let expected = format!("Bearer {token}");
+    let provided = request
+        .headers()
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    let ok = provided.len() == expected.len()
+        && bool::from(provided.as_bytes().ct_eq(expected.as_bytes()));
+    if !ok {
+        return (StatusCode::UNAUTHORIZED, "Unauthorized").into_response();
+    }
+    next.run(request).await
+}
+
+pub async fn identity() -> impl IntoResponse {
+    Json(json!({
+        "protocol": 1,
+        "revision": DESKTOP_REVISION,
+        "search_updates": true,
+    }))
+}
+
+#[derive(Serialize)]
+struct SnapshotData {
+    #[serde(flatten)]
+    response: SearchResponse,
+    pending: bool,
+}
+
+#[derive(Serialize)]
+struct SnapshotEnvelope {
+    code: u16,
+    message: &'static str,
+    data: SnapshotData,
+}
+
+pub async fn snapshot(
+    State(service): State<Arc<Service>>,
+    Extension(management): Extension<Arc<Management>>,
+    body: Result<Bytes, BytesRejection>,
+) -> Response {
+    let bytes = match body {
+        Ok(bytes) => bytes,
+        Err(error) => return fail(error.status(), "读取请求数据失败或请求体超过 1 MiB"),
+    };
+    let Ok(mut request) = serde_json::from_slice::<SearchRequest>(&bytes) else {
+        return fail(StatusCode::BAD_REQUEST, "无效的请求参数");
+    };
+    if request.channels.len() > 512 {
+        return fail(StatusCode::BAD_REQUEST, "channels 数量超过上限 512");
+    }
+    let src = match request.src.trim() {
+        "" => "all",
+        value => value,
+    };
+    let res = match request.res.trim() {
+        "" | "merge" => "merged_by_type",
+        value => value,
+    };
+    if request.kw.trim().is_empty()
+        || !matches!(src, "tg" | "plugin" | "all")
+        || !matches!(res, "merged_by_type" | "results" | "all")
+    {
+        return fail(StatusCode::BAD_REQUEST, "无效的 kw、src 或 res");
+    }
+    request.src = src.to_owned();
+    request.res = res.to_owned();
+    let sessions = management.sessions(&request);
+    match service.desktop_snapshot(request, &sessions).await {
+        Ok((response, pending)) => Json(SnapshotEnvelope {
+            code: 0,
+            message: "success",
+            data: SnapshotData { response, pending },
+        })
+        .into_response(),
+        Err(error) => {
+            tracing::warn!(%error, "desktop snapshot failed");
+            fail(StatusCode::SERVICE_UNAVAILABLE, "搜索进度暂不可用")
+        }
+    }
+}
+
+// The app owns the write end of stdin. Normal exit or a crash closes it on
+// macOS and Windows, so the helper also exits if its parent disappears.
+pub async fn parent_eof() {
+    if std::env::var("PANREEL_MANAGED").as_deref() != Ok("1") {
+        std::future::pending::<()>().await;
+        return;
+    }
+    let (tx, rx) = tokio::sync::oneshot::channel::<()>();
+    std::thread::spawn(move || {
+        let mut stdin = std::io::stdin().lock();
+        let _ = std::io::copy(&mut stdin, &mut std::io::sink());
+        let _ = tx.send(());
+    });
+    let _ = rx.await;
+}

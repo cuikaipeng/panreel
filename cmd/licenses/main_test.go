@@ -86,3 +86,25 @@ func TestNoticeCheckDoesNotApproveDriftOrDeleteManualNotices(t *testing.T) {
 		t.Fatal("reviewed notice tree does not verify", err)
 	}
 }
+
+func TestCrateNoticesFallsBackToSPDXMetadataOnlyWhenDeclared(t *testing.T) {
+	dir := t.TempDir()
+	writeFixture(t, dir, "AUTHORS", "crate authors")
+	notices, err := crateNotices(dir, cargoPackage{
+		Name:       "selectors",
+		Version:    "0.41.0",
+		License:    "MPL-2.0",
+		Repository: "https://github.com/servo/stylo",
+		Authors:    []string{"The Servo Project Developers"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	meta := string(notices["LICENSE-METADATA.txt"])
+	if !strings.Contains(meta, "SPDX-License-Identifier: MPL-2.0") || string(notices["AUTHORS"]) != "crate authors" {
+		t.Fatalf("unexpected metadata fallback: %v", notices)
+	}
+	if _, err := crateNotices(dir, cargoPackage{Name: "unlicensed", Version: "0.1.0"}); err == nil {
+		t.Fatal("accepted crate without license file or SPDX metadata")
+	}
+}

@@ -4,7 +4,7 @@ PanReel uses Go and MyGo native UI. PanSou is an independent, pinned executable 
 
 ## Local workflow
 
-Use Go 1.27.5+ and Git. `pnpm dev` prepares the matching engine and opens the desktop window in one terminal. pnpm is optional and has no frontend dependencies. `make dev` provides the same workflow on POSIX systems. PanSou builds use Go 1.27.5 with the reviewed dependency manifest in `buildtools/pansou.mod`; the upstream source remains pinned. See [engine build notes](buildtools/README.md).
+Use Go 1.27.5+, Rust 1.100.0 (`rustup toolchain install 1.100.0 --profile minimal`), and Git. `pnpm dev` prepares the matching Rust PanSou engine and opens the desktop window in one terminal. pnpm is optional and has no frontend dependencies. `make dev` provides the same workflow on POSIX systems. See [engine build notes](buildtools/README.md).
 
 Before opening a PR, run `pnpm test`, `pnpm check`, and `pnpm release:check`. For concurrency, persistence or process changes, also run `pnpm test:race` and the real engine integration test:
 
@@ -22,7 +22,7 @@ Use feature branches for focused PRs; `dev` can be used for integration and `mai
 
 `cmd/panreel` starts the native UI in `internal/app`. Search and link checks live in `internal/search`; `internal/watch` handles favorite directory scans, while `internal/storage` persists settings, history and favorites. `internal/engine` owns the PanSou process and `internal/engineupdate` verifies independent engine updates.
 
-`cmd/prepare` fetches the [pinned PanSou revision](https://github.com/fish2018/pansou/tree/221665fb2c9279f22af4684ea2d8c0c331eac1cc), applies the desktop patches in `buildtools/`, and generates `internal/catalog/catalog.json`. It imports registered plugins, not upstream example channels. The engine listens on a random loopback port with a temporary bearer token; closing the parent pipe on exit or crash stops the engine. Its source and build cache are under `.cache/pansou/`, excluded from Git.
+`cmd/prepare` fetches the [pinned PanSou revision](https://github.com/fish2018/pansou/tree/befb4e398660549d0458ce1d79ecc6bda8594cc1), applies the desktop patches in `buildtools/`, and generates `internal/catalog/catalog.json`. It imports registered plugins, not upstream default channels. The engine listens on a random loopback port with a temporary bearer token; closing the parent pipe on exit or crash stops the engine. Its source and build cache are under `.cache/pansou/`, excluded from Git.
 
 Open the data directory through Preferences → General. SQLite stores favorites, history and settings; search settings use AES-GCM with a local `secrets.key`. Back up both `panreel.db` and `secrets.key`. The key is protected by account permissions, not an OS keychain. Logs redact configured credentials and are limited to 8 MiB per generation. Use `PANREEL_DATA_DIR` for an isolated development profile.
 

@@ -1,0 +1,339 @@
+// PanReel desktop search-progress snapshot adapter.
+// Applied to a pinned upstream build, not an upstream fork.
+use super::{Progress, SearchCache, SearchView, Service, Source};
+use anyhow::{Result, ensure};
+use pansou_core::{SearchRequest, SearchResponse, cache_key_with_scopes};
+use std::sync::Arc;
+
+impl Service {
+    async fn peek_source<'a>(
+        &self,
+        kind: &str,
+        names: impl ExactSizeIterator<Item = (&'a str, &'a str, Option<&'a [u8; 16]>)>,
+        req: &SearchRequest,
+        cache: SearchCache,
+    ) -> Result<Option<(Progress, bool)>> {
+        if names.len() == 0 {
+            return Ok(None);
+        }
+        let key = cache_key_with_scopes(kind, &req.kw, names, &req.ext)?;
+        let slot = self.active.get(&key);
+        let active = slot.lock().await;
+        if let Some(flight) = active.as_ref() {
+            let progress = flight.tx.borrow().clone();
+            let running = progress.state == "running" || progress.pending > 0;
+            return Ok(Some((progress, running)));
+        }
+        if self.config.cache.is_some() {
+            let hit = if matches!(cache, SearchCache::Shared) {
+                self.store.get(&key).await?
+            } else {
+                self.store.get_l1(&key).await
+            };
+            if let Some(hit) = hit {
+                return Ok(Some((Progress::cached(hit), false)));
+            }
+        }
+        Ok(None)
+    }
+
+    /// Reads in-flight or cached search snapshots without starting new network requests.
+    pub async fn desktop_snapshot(
+        &self,
+        req: SearchRequest,
+        sessions: &[Source],
+    ) -> Result<(SearchResponse, bool)> {
+        let channels: &[String] = if req.src == "plugin" {
+            &[]
+        } else if req.channels.is_empty() {
+            &self.config.channels
+        } else {
+            &req.channels
+        };
+        ensure!(channels.len() <= 512, "too many channels");
+        let plugins: Vec<Source> = if req.src == "tg" {
+            Vec::new()
+        } else {
+            let registry = self
+                .plugins
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            for (i, source) in sessions.iter().enumerate() {
+                ensure!(
+                    source.cache_scope().is_some()
+                        && !source.name().is_empty()
+                        && registry
+                            .iter()
+                            .chain(&sessions[..i])
+                            .all(|p| !p.name().eq_ignore_ascii_case(source.name())),
+                    "invalid request session source"
+                );
+            }
+            registry
+                .iter()
+                .chain(sessions)
+                .filter(|p| {
+                    req.plugins.iter().all(String::is_empty)
+                        || req.plugins.iter().any(|s| s.eq_ignore_ascii_case(p.name()))
+                })
+                .cloned()
+                .collect()
+        };
+        let is_session = |p: &Source| sessions.iter().any(|session| Arc::ptr_eq(p, session));
+        let mut independent = Vec::new();
+        let mut batch_plugins = plugins.as_slice();
+        let combined;
+        if plugins.len() > 1 && sessions.iter().any(|p| p.independent_session_batch()) {
+            (independent, combined) = plugins
+                .iter()
+                .cloned()
+                .partition::<Vec<_>, _>(|p| p.independent_session_batch() && is_session(p));
+            batch_plugins = &combined;
+        }
+        let plugin_cache = if batch_plugins.iter().any(is_session) {
+            SearchCache::Session
+        } else {
+            SearchCache::Shared
+        };
+        let mut pending = false;
+        let tg = match self
+            .peek_source(
+                "tg",
+                channels.iter().map(|name| (name.as_str(), "1", None)),
+                &req,
+                SearchCache::Shared,
+            )
+            .await?
+        {
+            Some((progress, running)) => {
+                pending |= running;
+                Some(progress)
+            }
+            None => None,
+        };
+        let plugin_progress = match self
+            .peek_source(
+                "plugin",
+                batch_plugins
+                    .iter()
+                    .map(|plugin| (plugin.name(), plugin.cache_version(), plugin.cache_scope())),
+                &req,
+                plugin_cache,
+            )
+            .await?
+        {
+            Some((progress, running)) => {
+                pending |= running;
+                Some(progress)
+            }
+            None => None,
+        };
+        let mut supplements = Vec::with_capacity(independent.len());
+        for plugin in &independent {
+            let key = (plugin.name(), plugin.cache_version(), plugin.cache_scope());
+            if let Some((progress, running)) = self
+                .peek_source(
+                    "plugin",
+                    std::iter::once(key),
+                    &req,
+                    SearchCache::Supplement { reuse_empty: true },
+                )
+                .await?
+            {
+                pending |= running;
+                supplements.push((plugin.name().to_owned(), progress));
+            }
+        }
+        let view = SearchView {
+            req,
+            plugins,
+            tg,
+            plugin_progress,
+            supplements,
+        };
+        Ok((view.render(), pending))
+    }
+}
+
+#[cfg(test)]
+mod panreel_progress_tests {
+    use super::*;
+    use async_trait::async_trait;
+    use pansou_core::{Config, Link, Record};
+    use pansou_plugins::{AsyncPlugin, PluginError, SearchContext};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Duration;
+    use tokio::sync::Notify;
+
+    struct ControlledPlugin {
+        name: &'static str,
+        url: &'static str,
+        gate: Option<Arc<Notify>>,
+        fail: bool,
+        calls: Arc<AtomicUsize>,
+    }
+
+    #[async_trait]
+    impl AsyncPlugin for ControlledPlugin {
+        fn name(&self) -> &str {
+            self.name
+        }
+
+        async fn search(&self, ctx: &SearchContext, keyword: &str) -> Result<(), PluginError> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            if let Some(gate) = &self.gate {
+                gate.notified().await;
+            }
+            if self.fail {
+                return Err(PluginError::Timeout);
+            }
+            ctx.publish(vec![Record {
+                unique_id: format!("{}-1", self.name),
+                title: format!("{keyword} {}", self.name),
+                links: vec![Link {
+                    kind: "quark".into(),
+                    url: self.url.into(),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }])
+            .await
+        }
+    }
+
+    fn base_config(cache: &std::path::Path) -> Config {
+        Config {
+            channels: Vec::new(),
+            plugins: vec!["fast".into(), "slow".into()],
+            plugins_enabled: true,
+            concurrency: 4,
+            window: Duration::from_millis(200),
+            plugin_timeout: Duration::from_secs(5),
+            plugin_batch: Duration::from_millis(200),
+            plugin_backfill: true,
+            cache: Some(cache.to_owned()),
+            ..Config::with_workers(2)
+        }
+    }
+
+    #[tokio::test]
+    async fn panreel_progress_snapshot_does_not_trigger_network_and_tracks_backfill() -> Result<()>
+    {
+        let dir = tempfile::tempdir()?;
+        let gate = Arc::new(Notify::new());
+        let fast_calls = Arc::new(AtomicUsize::new(0));
+        let slow_calls = Arc::new(AtomicUsize::new(0));
+        let service = Service::with_plugins(
+            base_config(dir.path()),
+            vec![
+                Arc::new(ControlledPlugin {
+                    name: "fast",
+                    url: "https://pan.quark.cn/s/fast1234",
+                    gate: None,
+                    fail: false,
+                    calls: fast_calls.clone(),
+                }),
+                Arc::new(ControlledPlugin {
+                    name: "slow",
+                    url: "https://pan.quark.cn/s/slow5678",
+                    gate: Some(gate.clone()),
+                    fail: false,
+                    calls: slow_calls.clone(),
+                }),
+            ],
+        )?;
+
+        let make_req = |kw: &str| SearchRequest {
+            kw: kw.into(),
+            src: "plugin".into(),
+            res: "merged_by_type".into(),
+            plugins: vec!["fast".into(), "slow".into()],
+            ..Default::default()
+        };
+
+        // Snapshot before any search must be empty, non-pending, and invoke zero plugins.
+        let (empty, pending) = service.desktop_snapshot(make_req("probe"), &[]).await?;
+        assert!(!pending);
+        assert_eq!(empty.total, 0);
+        assert_eq!(fast_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(slow_calls.load(Ordering::SeqCst), 0);
+
+        // Initial search returns fast result while slow plugin continues in background.
+        let initial = service.search(make_req("probe")).await?;
+        assert_eq!(initial.total, 1);
+
+        // Scope isolation: another keyword must not appear pending.
+        let (other, other_pending) = service.desktop_snapshot(make_req("other"), &[]).await?;
+        assert!(!other_pending);
+        assert_eq!(other.total, 0);
+
+        // Live snapshot for active keyword reports pending = true and current fast result.
+        let (mid, mid_pending) = service.desktop_snapshot(make_req("probe"), &[]).await?;
+        assert!(mid_pending);
+        assert_eq!(mid.total, 1);
+
+        // Release slow plugin and poll until snapshot completes with both links.
+        gate.notify_waiters();
+        let mut completed = None;
+        for _ in 0..100 {
+            let (snap, is_pending) = service.desktop_snapshot(make_req("probe"), &[]).await?;
+            if !is_pending && snap.total == 2 {
+                completed = Some(snap);
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let final_snap = completed.expect("slow plugin backfill never completed in snapshot");
+        assert_eq!(final_snap.merged_by_type["quark"].len(), 2);
+        service.shutdown().await
+    }
+
+    #[tokio::test]
+    async fn panreel_progress_snapshot_completes_when_slow_plugin_fails() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let gate = Arc::new(Notify::new());
+        let service = Service::with_plugins(
+            base_config(dir.path()),
+            vec![
+                Arc::new(ControlledPlugin {
+                    name: "fast",
+                    url: "https://pan.quark.cn/s/fast9999",
+                    gate: None,
+                    fail: false,
+                    calls: Arc::new(AtomicUsize::new(0)),
+                }),
+                Arc::new(ControlledPlugin {
+                    name: "slow",
+                    url: "https://pan.quark.cn/s/unused",
+                    gate: Some(gate.clone()),
+                    fail: true,
+                    calls: Arc::new(AtomicUsize::new(0)),
+                }),
+            ],
+        )?;
+        let req = || SearchRequest {
+            kw: "failcase".into(),
+            src: "plugin".into(),
+            res: "merged_by_type".into(),
+            plugins: vec!["fast".into(), "slow".into()],
+            ..Default::default()
+        };
+        let initial = service.search(req()).await?;
+        assert_eq!(initial.total, 1);
+        let (_, mid_pending) = service.desktop_snapshot(req(), &[]).await?;
+        assert!(mid_pending);
+        gate.notify_waiters();
+        let mut settled = false;
+        for _ in 0..100 {
+            let (snap, is_pending) = service.desktop_snapshot(req(), &[]).await?;
+            if !is_pending {
+                assert_eq!(snap.total, 1);
+                settled = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(settled, "snapshot remained pending after plugin failure");
+        service.shutdown().await
+    }
+}

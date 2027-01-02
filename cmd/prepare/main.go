@@ -1,25 +1,25 @@
-// prepare fetches the pinned upstream engine and packages a self-contained helper.
-// End users never run this command or need a Go toolchain.
+// prepare fetches the pinned upstream Rust PanSou engine and packages a self-contained helper.
+// End users never run this command or need a Rust toolchain.
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"flag"
 	"fmt"
-	"go/ast"
-	"go/parser"
-	"go/token"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
 	"runtime"
 	"slices"
-	"strconv"
 	"strings"
 )
 
-var revision = "221665fb2c9279f22af4684ea2d8c0c331eac1cc"
+const rustToolchain = "1.100.0"
+
+var revision = "befb4e398660549d0458ce1d79ecc6bda8594cc1"
 
 type plugin struct {
 	ID  string   `json:"id"`
@@ -52,6 +52,173 @@ func run(dir string, env []string, command string, args ...string) error {
 	c.Stderr = os.Stderr
 	return c.Run()
 }
+
+func rustTarget(platform string) (triple, osName, archName, binaryName string, err error) {
+	switch platform {
+	case "darwin/arm64":
+		return "aarch64-apple-darwin", "darwin", "arm64", "pansou", nil
+	case "darwin/amd64":
+		return "x86_64-apple-darwin", "darwin", "amd64", "pansou", nil
+	case "windows/amd64":
+		return "x86_64-pc-windows-msvc", "windows", "amd64", "pansou.exe", nil
+	default:
+		return "", "", "", "", fmt.Errorf("unsupported platform %s", platform)
+	}
+}
+
+func extractPlugins(configSource string) ([]plugin, error) {
+	match := regexp.MustCompile(`pub const DEFAULT_PLUGINS:\s*&str\s*=\s*"([^"]+)";`).FindStringSubmatch(configSource)
+	if len(match) != 2 {
+		return nil, fmt.Errorf("upstream DEFAULT_PLUGINS constant not found")
+	}
+	seen := map[string]bool{}
+	var plugins []plugin
+	for _, raw := range strings.Split(match[1], ",") {
+		id := strings.TrimSpace(raw)
+		if id == "" || seen[id] {
+			continue
+		}
+		seen[id] = true
+		plugins = append(plugins, plugin{ID: id})
+	}
+	slices.SortFunc(plugins, func(a, b plugin) int { return strings.Compare(a.ID, b.ID) })
+	if len(plugins) < 20 {
+		return nil, fmt.Errorf("incomplete upstream catalog (%d plugins)", len(plugins))
+	}
+	return plugins, nil
+}
+
+func replaceOnce(content, target, replacement, label string) (string, error) {
+	if count := strings.Count(content, target); count != 1 {
+		return "", fmt.Errorf("upstream desktop patch does not apply (%s: matched %d times)", label, count)
+	}
+	return strings.Replace(content, target, replacement, 1), nil
+}
+
+func writeIfChanged(path string, data []byte, perm os.FileMode) error {
+	if existing, err := os.ReadFile(path); err == nil && bytes.Equal(existing, data) {
+		return nil
+	}
+	return os.WriteFile(path, data, perm)
+}
+
+func applyDesktopPatches(root, source string) error {
+	// 1. Keep user-configured empty TG channels instead of falling back to upstream defaults.
+	configBytes, err := exec.Command("git", "-C", source, "show", revision+":crates/pansou-core/src/config.rs").Output()
+	if err != nil {
+		return fmt.Errorf("read upstream config.rs: %w", err)
+	}
+	configPatched, err := replaceOnce(
+		string(configBytes),
+		"        if channels.is_empty() {\n            channels.push(\"tgsearchers7\".into());\n        }",
+		"        if channels.is_empty() && env::var(\"PANREEL_MANAGED\").as_deref() != Ok(\"1\") {\n            channels.push(\"tgsearchers7\".into());\n        }",
+		"empty-channel gate",
+	)
+	if err != nil {
+		return err
+	}
+	if err = writeIfChanged(filepath.Join(source, "crates", "pansou-core", "src", "config.rs"), []byte(configPatched), 0644); err != nil {
+		return err
+	}
+
+	// 2. Expose cache/in-flight progress snapshot API on pansou-service.
+	serviceLibBytes, err := exec.Command("git", "-C", source, "show", revision+":crates/pansou-service/src/lib.rs").Output()
+	if err != nil {
+		return fmt.Errorf("read upstream pansou-service/src/lib.rs: %w", err)
+	}
+	serviceLib, err := replaceOnce(
+		string(serviceLibBytes),
+		"mod view;",
+		"mod panreel_desktop;\nmod view;",
+		"pansou-service module",
+	)
+	if err != nil {
+		return err
+	}
+	if err = writeIfChanged(filepath.Join(source, "crates", "pansou-service", "src", "lib.rs"), []byte(serviceLib), 0644); err != nil {
+		return err
+	}
+	servicePatch, err := os.ReadFile(filepath.Join(root, "buildtools", "pansou-desktop-service.rs.txt"))
+	if err != nil {
+		return err
+	}
+	if err = writeIfChanged(filepath.Join(source, "crates", "pansou-service", "src", "panreel_desktop.rs"), servicePatch, 0644); err != nil {
+		return err
+	}
+
+	// 3. Add loopback bind, bearer auth, identity/snapshot routes, and parent-EOF shutdown to pansou-server.
+	serverMainBytes, err := exec.Command("git", "-C", source, "show", revision+":crates/pansou-server/src/main.rs").Output()
+	if err != nil {
+		return fmt.Errorf("read upstream pansou-server/src/main.rs: %w", err)
+	}
+	serverMain := string(serverMainBytes)
+	edits := []struct{ target, replacement, label string }{
+		{
+			target:      "mod management;",
+			replacement: "mod management;\nmod panreel_desktop;",
+			label:       "server module declaration",
+		},
+		{
+			target:      "        .route(\"/api/auth/logout\", post(auth::logout))\n        .layer(Extension(auth))",
+			replacement: "        .route(\"/api/auth/logout\", post(auth::logout))\n        .route(\"/api/panreel\", get(panreel_desktop::identity))\n        .route(\"/api/panreel/search/snapshot\", post(panreel_desktop::snapshot))\n        .layer(Extension(auth))",
+			label:       "desktop routes",
+		},
+		{
+			target:      "        .layer(DefaultBodyLimit::max(1 << 20))\n        .layer(middleware::from_fn(cors));",
+			replacement: "        .layer(DefaultBodyLimit::max(1 << 20))\n        .layer(middleware::from_fn(cors))\n        .layer(middleware::from_fn(panreel_desktop::authorize));",
+			label:       "bearer auth middleware",
+		},
+		{
+			target:      "    let host = if local_test {\n        Ipv4Addr::LOCALHOST\n    } else {\n        Ipv4Addr::UNSPECIFIED\n    };",
+			replacement: "    let host = if local_test || panreel_desktop::managed() {\n        Ipv4Addr::LOCALHOST\n    } else {\n        Ipv4Addr::UNSPECIFIED\n    };",
+			label:       "loopback bind",
+		},
+		{
+			target:      "async fn stop() {\n    #[cfg(unix)]\n    if let Ok(mut term) = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())\n    {\n        tokio::select! {_=term.recv()=>(),_=tokio::signal::ctrl_c()=>()}\n        return;\n    }\n    let _ = tokio::signal::ctrl_c().await;\n}",
+			replacement: "async fn stop() {\n    #[cfg(unix)]\n    if let Ok(mut term) = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())\n    {\n        tokio::select! {_=term.recv()=>(),_=tokio::signal::ctrl_c()=>(),_=panreel_desktop::parent_eof()=>()}\n        return;\n    }\n    tokio::select! {_=tokio::signal::ctrl_c()=>(),_=panreel_desktop::parent_eof()=>()}\n}",
+			label:       "parent stdin EOF lifetime",
+		},
+	}
+	for _, edit := range edits {
+		serverMain, err = replaceOnce(serverMain, edit.target, edit.replacement, edit.label)
+		if err != nil {
+			return err
+		}
+	}
+	if err = writeIfChanged(filepath.Join(source, "crates", "pansou-server", "src", "main.rs"), []byte(serverMain), 0644); err != nil {
+		return err
+	}
+	serverPatch, err := os.ReadFile(filepath.Join(root, "buildtools", "pansou-desktop-server.rs.txt"))
+	if err != nil {
+		return err
+	}
+	serverPatch = []byte(strings.ReplaceAll(string(serverPatch), "PANREEL_ENGINE_REVISION", revision))
+	return writeIfChanged(filepath.Join(source, "crates", "pansou-server", "src", "panreel_desktop.rs"), serverPatch, 0644)
+}
+
+func copyExecutable(src, dst string) error {
+	in, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	tmp := dst + ".tmp"
+	out, err := os.OpenFile(tmp, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0755)
+	if err != nil {
+		return err
+	}
+	if _, err = io.Copy(out, in); err != nil {
+		out.Close()
+		_ = os.Remove(tmp)
+		return err
+	}
+	if err = out.Close(); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	return os.Rename(tmp, dst)
+}
+
 func prepare(targets string) error {
 	root, err := os.Getwd()
 	if err != nil {
@@ -73,64 +240,17 @@ func prepare(targets string) error {
 	if err = checkoutRevision(source, revision); err != nil {
 		return err
 	}
-	main, err := exec.Command("git", "-C", source, "show", revision+":main.go").Output()
+	configBytes, err := exec.Command("git", "-C", source, "show", revision+":crates/pansou-core/src/config.rs").Output()
+	if err != nil {
+		return fmt.Errorf("read upstream config.rs: %w", err)
+	}
+	plugins, err := extractPlugins(string(configBytes))
 	if err != nil {
 		return err
 	}
-	file, err := parser.ParseFile(token.NewFileSet(), "main.go", main, 0)
-	if err != nil {
-		return err
-	}
-	c := catalog{Revision: revision}
-	for _, imp := range file.Imports {
-		p, _ := strconv.Unquote(imp.Path.Value)
-		if !strings.HasPrefix(p, "pansou/plugin/") {
-			continue
-		}
-		id := strings.TrimPrefix(p, "pansou/plugin/")
-		item := plugin{ID: id}
-		files, _ := filepath.Glob(filepath.Join(source, "plugin", id, "*.go"))
-		for _, path := range files {
-			if strings.HasSuffix(path, "_test.go") {
-				continue
-			}
-			f, e := parser.ParseFile(token.NewFileSet(), path, nil, 0)
-			if e != nil {
-				return e
-			}
-			ast.Inspect(f, func(n ast.Node) bool {
-				call, ok := n.(*ast.CallExpr)
-				if !ok || len(call.Args) != 1 {
-					return true
-				}
-				sel, ok := call.Fun.(*ast.SelectorExpr)
-				if !ok {
-					return true
-				}
-				pkg, ok := sel.X.(*ast.Ident)
-				if !ok || pkg.Name != "os" || (sel.Sel.Name != "Getenv" && sel.Sel.Name != "LookupEnv") {
-					return true
-				}
-				lit, ok := call.Args[0].(*ast.BasicLit)
-				if !ok {
-					return true
-				}
-				s, e := strconv.Unquote(lit.Value)
-				if e == nil && !slices.Contains(item.Env, s) {
-					item.Env = append(item.Env, s)
-				}
-				return true
-			})
-		}
-		slices.Sort(item.Env)
-		c.Plugins = append(c.Plugins, item)
-	}
-	slices.SortFunc(c.Plugins, func(a, b plugin) int { return strings.Compare(a.ID, b.ID) })
 	// Channels are supplied only by the user; do not import upstream's
-	// example channel list into the desktop catalog.
-	if len(c.Plugins) < 20 {
-		return fmt.Errorf("incomplete upstream catalog")
-	}
+	// default channel list into the desktop catalog.
+	c := catalog{Revision: revision, Plugins: plugins}
 	data, _ := json.MarshalIndent(c, "", "  ")
 	data = append(data, '\n')
 	if err = os.MkdirAll(filepath.Join(root, "internal", "catalog"), 0755); err != nil {
@@ -139,58 +259,39 @@ func prepare(targets string) error {
 	if err = os.WriteFile(filepath.Join(root, "internal", "catalog", "catalog.json"), data, 0644); err != nil {
 		return err
 	}
-	// All modifications are deterministic against the pinned original source.
-	s := string(main)
-	s = regexp.MustCompile(`Addr:\s*":" \+ port,`).ReplaceAllString(s, `Addr: "127.0.0.1:" + port,`)
-	s = regexp.MustCompile(`Handler:\s*router,`).ReplaceAllString(s, `Handler: desktopHandler(router),`)
-	s = strings.Replace(s, "signal.Notify(quit, syscall.SIGINT, syscall.SIGTERM)", "signal.Notify(quit, syscall.SIGINT, syscall.SIGTERM)\n\twatchDesktopLifetime(quit)", 1)
-	if !strings.Contains(s, "desktopHandler(router)") || !strings.Contains(s, `"127.0.0.1:"`) {
-		return fmt.Errorf("upstream desktop patch does not apply")
-	}
-	if err = os.WriteFile(filepath.Join(source, "main.go"), []byte(s), 0644); err != nil {
+	if err = applyDesktopPatches(root, source); err != nil {
 		return err
 	}
-	config, err := exec.Command("git", "-C", source, "show", revision+":config/config.go").Output()
-	if err != nil {
-		return err
-	}
-	original := "channelsEnv := os.Getenv(\"CHANNELS\")"
-	replacement := original + "\n\tif os.Getenv(\"PANREEL_MANAGED\") == \"1\" && channelsEnv == \"\" { return []string{} }"
-	if !strings.Contains(string(config), original) {
-		return fmt.Errorf("upstream channel patch does not apply")
-	}
-	if err = os.WriteFile(filepath.Join(source, "config", "config.go"), []byte(strings.Replace(string(config), original, replacement, 1)), 0644); err != nil {
-		return err
-	}
-	patch, err := os.ReadFile(filepath.Join(root, "buildtools", "pansou-desktop.go.txt"))
-	if err != nil {
-		return err
-	}
-	patch = []byte(strings.ReplaceAll(string(patch), "PANREEL_ENGINE_REVISION", revision))
-	if err = os.WriteFile(filepath.Join(source, "panreel_desktop.go"), patch, 0644); err != nil {
-		return err
-	}
-	if err = patchSearchProgress(root, source); err != nil {
-		return err
-	}
+	cargoHome := filepath.Join(cache, "cargo")
+	targetDir := filepath.Join(cache, "target")
 	for _, target := range strings.Split(targets, ",") {
-		parts := strings.Split(target, "/")
-		if len(parts) != 2 || (parts[0] != "darwin" && parts[0] != "windows") || (parts[1] != "arm64" && parts[1] != "amd64") {
-			return fmt.Errorf("unsupported platform %s", target)
+		target = strings.TrimSpace(target)
+		if target == "" {
+			continue
 		}
-		dir := filepath.Join(root, "resources", parts[0]+"-"+parts[1], "bin")
+		triple, osName, archName, binaryName, err := rustTarget(target)
+		if err != nil {
+			return err
+		}
+		dir := filepath.Join(root, "resources", osName+"-"+archName, "bin")
 		if err = os.MkdirAll(dir, 0755); err != nil {
 			return err
 		}
-		name := "pansou"
-		if parts[0] == "windows" {
-			name += ".exe"
+		env := append(
+			os.Environ(),
+			"RUSTUP_TOOLCHAIN="+rustToolchain,
+			"CARGO_HOME="+cargoHome,
+			"CARGO_TARGET_DIR="+targetDir,
+		)
+		if osName == "darwin" {
+			env = append(env, "MACOSX_DEPLOYMENT_TARGET=13.0")
 		}
-		env := append(os.Environ(), "GOTOOLCHAIN=go1.27.5", "CGO_ENABLED=0", "GOOS="+parts[0], "GOARCH="+parts[1], "GOCACHE="+filepath.Join(cache, "go-build"), "GOMODCACHE="+filepath.Join(cache, "go-mod"))
-		fmt.Printf("Building bundled PanSou for %s (%d plugins, user-configured channels)…\n", target, len(c.Plugins))
-		// Keep security fixes reproducible without rewriting upstream go.mod.
-		// New upstream dependencies require an explicit manifest/license review.
-		if err = run(source, env, "go", "build", "-modfile="+filepath.Join(root, "buildtools", "pansou.mod"), "-mod=readonly", "-trimpath", "-ldflags=-s -w", "-o", filepath.Join(dir, name), "."); err != nil {
+		fmt.Printf("Building bundled PanSou (Rust) for %s (%d plugins, user-configured channels)…\n", target, len(c.Plugins))
+		if err = run(source, env, "cargo", "build", "--locked", "--release", "--bin", "pansou", "--target", triple); err != nil {
+			return err
+		}
+		built := filepath.Join(targetDir, triple, "release", binaryName)
+		if err = copyExecutable(built, filepath.Join(dir, binaryName)); err != nil {
 			return err
 		}
 	}
