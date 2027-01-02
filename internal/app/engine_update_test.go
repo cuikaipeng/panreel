@@ -177,3 +177,113 @@ func TestRealEngineUpdateAndRollback(t *testing.T) {
 		t.Fatal("interrupted activation prevented fallback startup", err)
 	}
 }
+
+func TestLoadEngineVersionRetiresStaleInstalledEngineOlderThanBundled(t *testing.T) {
+	origBundled := catalog.Bundled
+	defer func() {
+		catalog.Bundled = origBundled
+		catalog.SetCurrent(origBundled)
+	}()
+	bundledTime := time.Date(2027, 1, 2, 4, 0, 0, 0, time.UTC)
+	catalog.Bundled = catalog.Catalog{
+		Revision: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+		BuiltAt:  bundledTime,
+		Plugins:  []catalog.Plugin{{ID: "quarkres"}, {ID: "susu"}},
+	}
+
+	dir := t.TempDir()
+	pub, key, _ := ed25519.GenerateKey(rand.Reader)
+	oldFactory := newEngineUpdater
+	defer func() { newEngineUpdater = oldFactory }()
+	newEngineUpdater = func(d string, s model.Settings) *engineupdate.Updater {
+		u := engineupdate.New(d, s)
+		u.Key = pub
+		return u
+	}
+
+	installFixture := func(rev string, builtAt time.Time, plugins []catalog.Plugin) string {
+		t.Helper()
+		bin := []byte("fake-engine-" + rev)
+		binHash := sha256.Sum256(bin)
+		idBytes := sha256.Sum256([]byte("archive-" + rev))
+		id := hex.EncodeToString(idBytes[:])
+		u := newEngineUpdater(dir, model.Defaults())
+		rel := engineupdate.Release{
+			Protocol: engineupdate.Protocol,
+			Revision: rev,
+			BuiltAt:  builtAt,
+			Catalog:  catalog.Catalog{Revision: rev, BuiltAt: builtAt, Plugins: plugins},
+			Assets: map[string]engineupdate.Asset{
+				u.Target: {
+					URL:          u.Base + "pansou.tar.gz",
+					Size:         1024,
+					SHA256:       id,
+					BinarySHA256: hex.EncodeToString(binHash[:]),
+				},
+			},
+		}
+		signed, err := engineupdate.Sign(rel, key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		instDir := filepath.Join(u.Dir, id)
+		if err = os.MkdirAll(instDir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		binName := "pansou"
+		if runtime.GOOS == "windows" {
+			binName += ".exe"
+		}
+		if err = os.WriteFile(filepath.Join(instDir, binName), bin, 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err = os.WriteFile(filepath.Join(instDir, "release.json"), signed, 0600); err != nil {
+			t.Fatal(err)
+		}
+		installed, err := u.Read(id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err = u.Activate(installed); err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+
+	// 1. Stale active engine older than catalog.Bundled must be retired automatically.
+	installFixture(
+		"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+		bundledTime.Add(-48*time.Hour),
+		[]catalog.Plugin{{ID: "legacy_a"}, {ID: "legacy_b"}, {ID: "quarkres"}},
+	)
+	a := newApp()
+	a.settings.Plugins = []string{"legacy_a", "legacy_b", "quarkres"}
+	a.engine = &engine.Manager{DataDir: dir}
+	a.loadEngineVersion()
+	if a.engineInstalled != nil || catalog.Current().Revision != catalog.Bundled.Revision {
+		t.Fatalf("stale engine was not retired: installed=%v current=%s", a.engineInstalled, catalog.Current().Revision)
+	}
+	if active, err := newEngineUpdater(dir, model.Defaults()).Active(); err != nil || active != nil {
+		t.Fatalf("stale active pointer still exists: %v %v", active, err)
+	}
+	if err := a.settings.Validate(); err != nil {
+		t.Fatalf("settings not reconciled to bundled catalog: %v", err)
+	}
+	if len(a.settings.Plugins) != 2 {
+		t.Fatalf("expected all bundled plugins enabled after retiring stale all-enabled engine, got %v", a.settings.Plugins)
+	}
+
+	// 2. Newer active engine strictly after catalog.Bundled must stay active.
+	newerRev := "cccccccccccccccccccccccccccccccccccccccc"
+	installFixture(
+		newerRev,
+		bundledTime.Add(2*time.Hour),
+		[]catalog.Plugin{{ID: "quarkres"}, {ID: "susu"}, {ID: "brand_new"}},
+	)
+	a2 := newApp()
+	a2.engine = &engine.Manager{DataDir: dir}
+	a2.loadEngineVersion()
+	if a2.engineInstalled == nil || catalog.Current().Revision != newerRev {
+		t.Fatalf("newer engine was not kept active: installed=%v current=%s", a2.engineInstalled, catalog.Current().Revision)
+	}
+}

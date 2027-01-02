@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"slices"
 	"sync/atomic"
+	"time"
 )
 
 //go:embed catalog.json
@@ -15,8 +16,9 @@ type Plugin struct {
 	Env []string `json:"env,omitempty"`
 }
 type Catalog struct {
-	Revision string   `json:"revision"`
-	Plugins  []Plugin `json:"plugins"`
+	Revision string    `json:"revision"`
+	BuiltAt  time.Time `json:"built_at,omitempty"`
+	Plugins  []Plugin  `json:"plugins"`
 }
 
 var Bundled = func() Catalog {
@@ -40,6 +42,7 @@ func Current() Catalog {
 func SetCurrent(c Catalog) {
 	copy := Catalog{
 		Revision: c.Revision,
+		BuiltAt:  c.BuiltAt,
 		Plugins:  make([]Plugin, len(c.Plugins)),
 	}
 	for i, p := range c.Plugins {

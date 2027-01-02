@@ -25,7 +25,7 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-const appVersion = "0.3.0"
+const appVersion = "0.3.1"
 
 // Stable internal filter & mode identifiers (never translated values).
 const (

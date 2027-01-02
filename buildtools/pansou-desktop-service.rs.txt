@@ -1,34 +1,29 @@
 // PanReel desktop search-progress snapshot adapter.
 // Applied to a pinned upstream build, not an upstream fork.
-use super::{Progress, SearchCache, SearchView, Service, Source};
+use super::{Progress, SearchView, Service, Source};
 use anyhow::{Result, ensure};
-use pansou_core::{SearchRequest, SearchResponse, cache_key_with_scopes};
+use pansou_core::{PluginKeys, SearchRequest, SearchResponse, tg_cache_key};
 use std::sync::Arc;
 
 impl Service {
-    async fn peek_source<'a>(
+    async fn peek_key(
         &self,
-        kind: &str,
-        names: impl ExactSizeIterator<Item = (&'a str, &'a str, Option<&'a [u8; 16]>)>,
-        req: &SearchRequest,
-        cache: SearchCache,
+        key: &str,
+        plugin: Option<&Source>,
     ) -> Result<Option<(Progress, bool)>> {
-        if names.len() == 0 {
-            return Ok(None);
-        }
-        let key = cache_key_with_scopes(kind, &req.kw, names, &req.ext)?;
-        let slot = self.active.get(&key);
+        let session = plugin.and_then(|p| p.cache_scope().copied());
+        let slot = self.active.get(key);
         let active = slot.lock().await;
-        if let Some(flight) = active.as_ref() {
+        if let Some(flight) = active.as_ref().filter(|f| f.session == session) {
             let progress = flight.tx.borrow().clone();
             let running = progress.state == "running" || progress.pending > 0;
             return Ok(Some((progress, running)));
         }
         if self.config.cache.is_some() {
-            let hit = if matches!(cache, SearchCache::Shared) {
-                self.store.get(&key).await?
+            let hit = if session.is_some() {
+                self.store.get_l1_for(key, session).await
             } else {
-                self.store.get_l1(&key).await
+                self.store.get(key).await?
             };
             if let Some(hit) = hit {
                 return Ok(Some((Progress::cached(hit), false)));
@@ -40,7 +35,7 @@ impl Service {
     /// Reads in-flight or cached search snapshots without starting new network requests.
     pub async fn desktop_snapshot(
         &self,
-        req: SearchRequest,
+        mut req: SearchRequest,
         sessions: &[Source],
     ) -> Result<(SearchResponse, bool)> {
         let channels: &[String] = if req.src == "plugin" {
@@ -54,6 +49,7 @@ impl Service {
         let plugins: Vec<Source> = if req.src == "tg" {
             Vec::new()
         } else {
+            pansou_core::normalize_plugin_aliases(&mut req.plugins);
             let registry = self
                 .plugins
                 .read()
@@ -79,67 +75,43 @@ impl Service {
                 .cloned()
                 .collect()
         };
-        let is_session = |p: &Source| sessions.iter().any(|session| Arc::ptr_eq(p, session));
+        let is_session = |p: &Source| sessions.iter().any(|s| Arc::ptr_eq(p, s));
         let mut independent = Vec::new();
-        let mut batch_plugins = plugins.as_slice();
+        let mut main = plugins.as_slice();
         let combined;
-        if plugins.len() > 1 && sessions.iter().any(|p| p.independent_session_batch()) {
-            (independent, combined) = plugins
-                .iter()
-                .cloned()
-                .partition::<Vec<_>, _>(|p| p.independent_session_batch() && is_session(p));
-            batch_plugins = &combined;
+        if plugins.len() > 1 && !sessions.is_empty() {
+            let has_public = plugins.iter().any(|p| !is_session(p));
+            (independent, combined) = plugins.iter().cloned().partition::<Vec<_>, _>(|p| {
+                is_session(p) && (has_public || p.independent_session_batch())
+            });
+            main = &combined;
         }
-        let plugin_cache = if batch_plugins.iter().any(is_session) {
-            SearchCache::Session
-        } else {
-            SearchCache::Shared
-        };
         let mut pending = false;
-        let tg = match self
-            .peek_source(
-                "tg",
-                channels.iter().map(|name| (name.as_str(), "1", None)),
-                &req,
-                SearchCache::Shared,
-            )
-            .await?
-        {
-            Some((progress, running)) => {
-                pending |= running;
-                Some(progress)
+        let tg = if channels.is_empty() {
+            None
+        } else {
+            let key = tg_cache_key(&req.kw, channels)?;
+            match self.peek_key(&key, None).await? {
+                Some((progress, running)) => {
+                    pending |= running;
+                    Some(progress)
+                }
+                None => None,
             }
-            None => None,
         };
-        let plugin_progress = match self
-            .peek_source(
-                "plugin",
-                batch_plugins
-                    .iter()
-                    .map(|plugin| (plugin.name(), plugin.cache_version(), plugin.cache_scope())),
-                &req,
-                plugin_cache,
-            )
-            .await?
-        {
-            Some((progress, running)) => {
+        let keys = PluginKeys::new(&req.kw, &req.ext);
+        let mut plugin_progress = Vec::with_capacity(main.len());
+        for plugin in main {
+            let key = keys.key(plugin.name());
+            if let Some((progress, running)) = self.peek_key(&key, Some(plugin)).await? {
                 pending |= running;
-                Some(progress)
+                plugin_progress.push(progress);
             }
-            None => None,
-        };
+        }
         let mut supplements = Vec::with_capacity(independent.len());
         for plugin in &independent {
-            let key = (plugin.name(), plugin.cache_version(), plugin.cache_scope());
-            if let Some((progress, running)) = self
-                .peek_source(
-                    "plugin",
-                    std::iter::once(key),
-                    &req,
-                    SearchCache::Supplement { reuse_empty: true },
-                )
-                .await?
-            {
+            let key = keys.key(plugin.name());
+            if let Some((progress, running)) = self.peek_key(&key, Some(plugin)).await? {
                 pending |= running;
                 supplements.push((plugin.name().to_owned(), progress));
             }

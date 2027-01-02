@@ -15,19 +15,21 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"time"
 )
 
 const rustToolchain = "1.100.0"
 
-var revision = "befb4e398660549d0458ce1d79ecc6bda8594cc1"
+var revision = "e261123a49d6ed21a033a70bed5b96ea1b400692"
 
 type plugin struct {
 	ID  string   `json:"id"`
 	Env []string `json:"env,omitempty"`
 }
 type catalog struct {
-	Revision string   `json:"revision"`
-	Plugins  []plugin `json:"plugins"`
+	Revision string    `json:"revision"`
+	BuiltAt  time.Time `json:"built_at,omitempty"`
+	Plugins  []plugin  `json:"plugins"`
 }
 
 func main() {
@@ -248,9 +250,17 @@ func prepare(targets string) error {
 	if err != nil {
 		return err
 	}
+	commitTimeBytes, err := exec.Command("git", "-C", source, "show", "-s", "--format=%cI", revision).Output()
+	if err != nil {
+		return fmt.Errorf("read upstream commit timestamp: %w", err)
+	}
+	builtAt, err := time.Parse(time.RFC3339, strings.TrimSpace(string(commitTimeBytes)))
+	if err != nil {
+		return fmt.Errorf("parse upstream commit timestamp: %w", err)
+	}
 	// Channels are supplied only by the user; do not import upstream's
 	// default channel list into the desktop catalog.
-	c := catalog{Revision: revision, Plugins: plugins}
+	c := catalog{Revision: revision, BuiltAt: builtAt.UTC(), Plugins: plugins}
 	data, _ := json.MarshalIndent(c, "", "  ")
 	data = append(data, '\n')
 	if err = os.MkdirAll(filepath.Join(root, "internal", "catalog"), 0755); err != nil {

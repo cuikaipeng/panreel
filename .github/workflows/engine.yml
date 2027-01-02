@@ -90,6 +90,7 @@ jobs:
             rustup target add --toolchain 1.100.0 aarch64-apple-darwin x86_64-apple-darwin
           fi
       - name: Build desktop-adapted engines
+        shell: bash
         env:
           UPSTREAM_REVISION: ${{ needs.check.outputs.revision }}
           GOFLAGS: -buildvcs=false

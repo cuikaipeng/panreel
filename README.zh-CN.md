@@ -6,7 +6,7 @@
 
 ## 功能
 
-- 内置 50 个搜索插件，默认全部开启；TG 公开频道由用户自行配置。
+- 内置 51 个搜索插件，默认全部开启；TG 公开频道由用户自行配置。
 - 支持百度、阿里、夸克、光鸭、天翼、UC、移动、115、PikPak、迅雷、123 云盘，以及磁力、电驴和其他链接，共 14 类，可勾选搜索范围。
 - 搜索结果自动补充，支持去重、筛选、提取码和链接检测。默认展示「仅有效结果」；不支持检测或状态未确认的链接可切换「全部结果」查看。
 - 收藏、搜索历史，以及可选的收藏追更提醒。
@@ -19,8 +19,8 @@
 
 从 [Releases](https://github.com/cuikaipeng/panreel/releases) 下载安装包。
 
-- **macOS 13+**，支持 Apple Silicon / Intel：打开 `panreel-0.3.0.dmg`，将 **PanReel.app** 拖入 **Applications（应用程序）**。
-- **Windows 10/11 x64**：运行 `panreel-setup-0.3.0-amd64.exe`，保留随应用安装的引擎文件。
+- **macOS 13+**，支持 Apple Silicon / Intel：打开 `panreel-0.3.1.dmg`，将 **PanReel.app** 拖入 **Applications（应用程序）**。
+- **Windows 10/11 x64**：运行 `panreel-setup-0.3.1-amd64.exe`，保留随应用安装的引擎文件。
 
 ### macOS 首次启动
 

@@ -6,7 +6,7 @@ A native cloud-drive search app for macOS and Windows, built with Go and [MyGo](
 
 ## Features
 
-- 50 search plugins enabled by default, plus configurable public Telegram channels.
+- 51 search plugins enabled by default, plus configurable public Telegram channels.
 - 14 result types: Baidu, Aliyun, Quark, Guangya, Tianyi, UC, China Mobile, 115, PikPak, Xunlei, 123, magnet, ed2k and other links. Choose which types to search with checkboxes.
 - Results arrive automatically, with deduplication, filters, extraction codes and link checks. **Valid only** is the default; use **All results** to see links whose status is unknown or unsupported.
 - Favorites, local search history and optional favorite update reminders.
@@ -19,8 +19,8 @@ The app searches public shares. It does not provide drive account login, file tr
 
 Download packages from [Releases](https://github.com/cuikaipeng/panreel/releases).
 
-- **macOS 13+**, Apple Silicon / Intel: open `panreel-0.3.0.dmg` and drag **PanReel.app** into **Applications**.
-- **Windows 10/11 x64**: run `panreel-setup-0.3.0-amd64.exe`. Keep the bundled engine installed with the app.
+- **macOS 13+**, Apple Silicon / Intel: open `panreel-0.3.1.dmg` and drag **PanReel.app** into **Applications**.
+- **Windows 10/11 x64**: run `panreel-setup-0.3.1-amd64.exe`. Keep the bundled engine installed with the app.
 
 ### macOS first launch
 

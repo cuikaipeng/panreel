@@ -22,6 +22,7 @@ var newEngineUpdater = engineupdate.New
 func (a *app) loadEngineVersion() {
 	u := newEngineUpdater(a.engine.DataDir, a.settings)
 	installed, err := u.Active()
+	previous := catalog.Bundled
 	selected := catalog.Bundled
 	if err != nil {
 		a.engineUpdateStatus.Set(msg("The installed engine is damaged. Using the bundled version."))
@@ -29,14 +30,21 @@ func (a *app) loadEngineVersion() {
 		installed = nil
 	}
 	if installed != nil {
-		a.engineInstalled = installed
-		a.engine.BinaryPath = installed.Binary
-		a.engine.Catalog = &installed.Release.Catalog
-		selected = installed.Release.Catalog
+		if !catalog.Bundled.BuiltAt.IsZero() && installed.Release.Revision != catalog.Bundled.Revision && !installed.Release.BuiltAt.After(catalog.Bundled.BuiltAt) {
+			previous = installed.Release.Catalog
+			_ = u.Activate(nil)
+			installed = nil
+		} else {
+			a.engineInstalled = installed
+			a.engine.BinaryPath = installed.Binary
+			a.engine.Catalog = &installed.Release.Catalog
+			previous = installed.Release.Catalog
+			selected = installed.Release.Catalog
+		}
 	}
 	catalog.SetCurrent(selected)
 	a.catalogRev.Set(selected.Revision)
-	a.settings = model.ReconcileEngine(a.settings, selected, selected)
+	a.settings = model.ReconcileEngine(a.settings, previous, selected)
 	a.restoreDraft()
 }
 
@@ -70,8 +78,8 @@ func (a *app) checkEngineUpdate() {
 	a.engineUpdateStatus.Set(msg("Checking PanSou…"))
 	u := newEngineUpdater(a.engine.DataDir, a.settings)
 	current := catalog.Current().Revision
-	var installedAt time.Time
-	if a.engineInstalled != nil {
+	installedAt := catalog.Bundled.BuiltAt
+	if a.engineInstalled != nil && a.engineInstalled.Release.BuiltAt.After(installedAt) {
 		installedAt = a.engineInstalled.Release.BuiltAt
 	}
 	ctx, cancel := context.WithTimeout(a.ctx, 20*time.Second)

@@ -1,5 +1,6 @@
 {
-  "revision": "befb4e398660549d0458ce1d79ecc6bda8594cc1",
+  "revision": "e261123a49d6ed21a033a70bed5b96ea1b400692",
+  "built_at": "2027-01-02T03:44:16Z",
   "plugins": [
     {
       "id": "5266ys"
@@ -138,6 +139,9 @@
     },
     {
       "id": "xiaozhang"
+    },
+    {
+      "id": "xkykmovie"
     },
     {
       "id": "xuexizhinan"
