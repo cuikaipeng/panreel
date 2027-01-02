@@ -72,7 +72,7 @@ jobs:
           else
             curl --fail --location --silent --show-error https://github.com/rustsec/rustsec/releases/download/cargo-audit%2Fv0.23.0/cargo-audit-x86_64-pc-windows-msvc-v0.23.0.zip -o build/cargo-audit/archive.zip
             echo "aafeb61206730029601a72e669a12231f8674427e6248d02f6cb382cb36d56b4  build/cargo-audit/archive.zip" | sha256sum -c -
-            unzip -q build/cargo-audit/archive.zip -d build/cargo-audit
+            pwsh -NoProfile -Command "Expand-Archive -Path build/cargo-audit/archive.zip -DestinationPath build/cargo-audit -Force"
           fi
           audit_bin=$(find build/cargo-audit -type f \( -name cargo-audit -o -name cargo-audit.exe \) | head -n 1)
           "$audit_bin" audit -f .cache/pansou/source/Cargo.lock
